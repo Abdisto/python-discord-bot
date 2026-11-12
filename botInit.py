@@ -22,7 +22,7 @@ import discord
 # from discord.errors import HTTPException, InteractionResponded, NotFound
 from discord.ext import commands, tasks
 from pomice import Node, NodePool, exceptions
-from rich import print
+from rich import print, inspect
 
 # from helper.setupWizard import get_config
 from BotClass import BotClass
@@ -126,17 +126,18 @@ async def on_application_command(ctx: discord.ApplicationContext):
         # if not ctx.interaction.response.is_done():
         #     await ctx.defer()
     except discord.InteractionResponded as e:
-        bot.logger.info(bot.format(title=e))
+        bot.logger.info(bot.format(title = str(e)))
     except discord.NotFound as e:
-        bot.logger.error(bot.format(title=e, mode=1))
+        bot.logger.error(bot.format(title = str(e), mode=1))
     except discord.HTTPException as e:
-        bot.logger.error(bot.format(title=e, mode=1))
+        bot.logger.error(bot.format(title = str(e), mode=1))
     except discord.InvalidData as e:
-        bot.logger.error(bot.format(title=e, mode=1))
+        bot.logger.error(bot.format(title = str(e), mode=1))
 
 @bot.event
-async def on_application_command_error(ctx: discord.ApplicationContext, error: discord.ApplicationCommandInvokeError):
-    bot.logger.error(bot.format(title=f'Exception thrown at {ctx.command}:\n', text=error, mode=1))
+async def on_application_command_error(ctx: discord.ApplicationContext, error: discord.ApplicationCommandInvokeError)-> None:
+    bot.logger.error(bot.format(title=f'Exception thrown at {ctx.command}:\n', text = str(error), mode = 1))
+    inspect(obj = error)
     # Removed since mishandling can cause leakage of sensitive information.
     # Especially since unloading a cog will not prevent this issue.
     # Unloaded cogs won't be saved after a reboot of the system. Might add
