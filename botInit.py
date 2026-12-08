@@ -302,8 +302,22 @@ def run_input_handler():
     asyncio.run(input_handler())
 
 async def run_bot():
+    """Startup sequence, in order:
+
+    1. Postgres pool + schema (bot.initialize). Fails fast with a clear error
+       if the database is unreachable, before we touch Discord.
+    2. Load all cogs (their commands are defined here).
+    3. Connect to Discord (bot.start) -> on_ready fires.
+    4. In on_ready: connect the Lavalink node, sync the local library, start
+       the inactivity + minecraft status timers.
+    """
+    bot.logger.info(bot.format('Connecting to PostgreSQL...'))
     await bot.initialize()
+
+    bot.logger.info(bot.format('Loading cogs...'))
     bot.filtered_cogs('load')
+
+    bot.logger.info(bot.format('Connecting to Discord...'))
     await bot.start(discord_token)
 
 def main():
