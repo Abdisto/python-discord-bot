@@ -3,12 +3,8 @@ import discord
 from discord.ext import commands
 
 import yaml
-from datetime import datetime, timedelta
-
-import yaml
 import shutil
-from datetime import datetime, timezone
-
+from datetime import datetime, timedelta, timezone
 import random
 
 directory = os.path.dirname(__file__)
