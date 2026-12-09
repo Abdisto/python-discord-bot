@@ -279,11 +279,14 @@ class Play(commands.Cog):
     async def _play_album(self, ctx, player, query: str, artist_hint: str | None = None) -> None:
         """Play a whole album.
 
-        MusicBrainz supplies the canonical artist + album identity (and, when the
-        mirror serves it, the ordered track list). The actual audio is loaded via
-        Lavalink/YouTube: a single long 'full album' video is preferred (it keeps
-        the album in track order and in one continuous item); otherwise the
-        resolved track list is queued track-by-track.
+        MusicBrainz supplies the canonical artist + album identity and (when the
+        mirror serves it) the ordered track list. Each track is resolved via
+        Lavalink/YouTube individually so the user sees every song, numbered and
+        grouped under the album header.
+
+        If MusicBrainz returns no track list (common on mirrors that don't
+        include recordings), we fall back to a single YouTube search for the
+        best match of "artist + album name".
 
         The resolved artist/album and every queued track are written to the
         artists/albums/album_tracks tables so future searches learn them.
@@ -324,99 +327,78 @@ class Play(commands.Cog):
         except Exception:
             self.bot.logger.exception('')
 
-        # ---- Source 1: a single 'full album' video via Lavalink/YouTube ----
-        full_video = await self._find_full_album_video(player, artist, album)
-        if full_video is not None:
-            track: Any = full_video
+        # ---- Queue the resolved track list one by one ----
+        if mb_tracks:
+            await status.edit(content=f'Playing **{album}** — {artist}{f" ({year})" if year else ""} • {len(mb_tracks)} tracks')
+            added = 0
+            for position, title in enumerate(mb_tracks, start=1):
+                search = f'ytsearch:{artist} {title}' if artist and artist.lower() != 'unknown artist' else f'ytsearch:{title}'
+                try:
+                    results: Any = await player.get_tracks(query=search)
+                except Exception:
+                    self.bot.logger.exception(f'Album {album} track {position} load failed')
+                    continue
+                if not results:
+                    self.bot.logger.warning(f'Album {album} track {position} ({title!r}) had no result, skipping')
+                    continue
+
+                track: Any = results[0]
+                track.requester = ctx.author
+                track.title = f'{artist} — {title}'
+                async with lock:
+                    player.queue.put(item=track)
+                added += 1
+
+                try:
+                    await self.bot.cache.data_parser(track.title, track.uri or track.identifier, artist=artist, album=album)
+                except Exception:
+                    self.bot.logger.exception('')
+
+                if not player.is_playing and added == 1:
+                    async with lock:
+                        await player.do_next(bot=self.bot)
+                await status.edit(content=f'Playing **{album}** — {artist} • queued {added}/{len(mb_tracks)}')
+
+            async with lock:
+                await player.queue_update(qu_ctx=None)
+                if not player.is_playing and added:
+                    await player.do_next(bot=self.bot)
+                await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
+        else:
+            # No track list from MusicBrainz (mirror doesn't return recordings).
+            # Fallback: search the album as a single YouTube query — user asked
+            # for "the album" so we show them what's available.
+            try:
+                results: Any = await player.get_tracks(
+                    query=f'ytsearch:{artist} {album}',
+                )
+            except Exception:
+                self.bot.logger.exception(f'Album {album} fallback search failed')
+                results = None
+
+            if not results:
+                await status.edit(
+                    content=f'Resolved **{album}** — {artist}, but no tracks were found on YouTube.',
+                    delete_after=12,
+                )
+                return
+
+            # Take the first result as the best match for "the album".
+            track: Any = results[0]
             track.requester = ctx.author
-            track.title = f'{artist} — {album} (full album)'
+            track.title = f'{artist} — {album}'
             async with lock:
                 player.queue.put(item=track)
             try:
                 await self.bot.cache.data_parser(track.title, track.uri or track.identifier, artist=artist, album=album)
             except Exception:
                 self.bot.logger.exception('')
-            await status.edit(content=f'Playing **{album}** — {artist}{f" ({year})" if year else ""} • full album')
+
             async with lock:
                 if not player.is_playing:
                     await player.do_next(bot=self.bot)
                 await player.queue_update(qu_ctx=None)
                 await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
-            return
-
-        # ---- Source 2: queue the resolved track list one by one ----
-        if not mb_tracks:
-            await status.edit(
-                content=f'Resolved **{album}** — {artist}, but no track list was available and no full-album video was found. Try playing a specific track.',
-                delete_after=12,
-            )
-            return
-
-        await status.edit(content=f'Playing **{album}** — {artist} • {len(mb_tracks)} tracks')
-        added = 0
-        for position, title in enumerate(mb_tracks, start=1):
-            search = f'ytsearch:{artist} {title}' if artist and artist.lower() != 'unknown artist' else f'ytsearch:{title}'
-            try:
-                results: Any = await player.get_tracks(query=search)
-            except Exception:
-                self.bot.logger.exception(f'Album {album} track {position} load failed')
-                continue
-            if not results:
-                self.bot.logger.warning(f'Album {album} track {position} ({title!r}) had no result, skipping')
-                continue
-
-            track: Any = results[0]
-            track.requester = ctx.author
-            track.title = f'{artist} — {title}'
-            async with lock:
-                player.queue.put(item=track)
-            added += 1
-
-            try:
-                await self.bot.cache.data_parser(track.title, track.uri or track.identifier, artist=artist, album=album)
-            except Exception:
-                self.bot.logger.exception('')
-
-            if not player.is_playing and added == 1:
-                async with lock:
-                    await player.do_next(bot=self.bot)
-            await status.edit(content=f'Playing **{album}** — {artist} • queued {added}/{len(mb_tracks)}')
-
-        async with lock:
-            await player.queue_update(qu_ctx=None)
-            if not player.is_playing and added:
-                await player.do_next(bot=self.bot)
-            await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
-
-    async def _find_full_album_video(self, player, artist: str, album: str) -> Any:
-        """Look for a single continuous 'full album / full LP' video for the album.
-
-        Returns the best Track, or None. A full-album upload keeps track order and
-        is far more reliable than guessing each track's URL.
-        """
-        candidates = [
-            f'ytsearch:{artist} {album} full album',
-            f'ytsearch:{artist} {album} full lp',
-            f'ytsearch:{artist} {album} album',
-        ]
-        best = None
-        best_len = 0
-        for search in candidates:
-            try:
-                results: Any = await player.get_tracks(query=search)
-            except Exception:
-                continue
-            if not results:
-                continue
-            for track in results[:5]:
-                text = f'{getattr(track, "title", "")} {getattr(track, "author", "")}'.lower()
-                # Match continuous-album uploads: 'full album', 'full lp', 'side 1/2', 'album - live', 'lp'.
-                if any(k in text for k in ('full album', 'full lp', 'side 1', 'side 2', 'album - live', 'live album', 'album complete')):
-                    length = getattr(track, 'length', 0) or 0
-                    if length > best_len:
-                        best, best_len = track, length
-        # A real full album is much longer than a single track.
-        return best if best_len >= 300_000 else None  # require >5 min
 
     async def _play_local_file(self, ctx, file_path: str, song_name: str | None = None) -> None:
         """Resolve an existing local audio file to a track and queue + play it.
