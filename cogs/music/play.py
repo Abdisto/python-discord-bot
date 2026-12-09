@@ -25,13 +25,13 @@ AUDIO_EXTS = Cache.AUDIO_EXTS
 
 
 def _audio_files_in(path: str) -> list[str]:
-    """Audio files in the (flat) library, newest first. Hidden files and *.png thumbnails are skipped."""
+    """Audio files in the (flat) library, newest first. Hidden files and files without a real audio extension are skipped."""
     if not path or not os.path.isdir(path):
         return []
     files = [
         os.path.join(path, name)
         for name in os.listdir(path)
-        if not name.startswith('.') and name.lower().endswith(AUDIO_EXTS)
+        if not name.startswith('.') and Cache.is_audio_filename(name)
     ]
     files.sort(key=os.path.getmtime, reverse=True)
     return files
@@ -128,6 +128,19 @@ class Play(commands.Cog):
             player = await channel.connect(cls=Player)
             await ctx.send(f"Joined the voice channel `{channel}`", delete_after=7)
             return player
+        except discord.Forbidden as e:
+            self.bot.logger.exception("Voice connect denied (missing permissions)")
+            missing: list[str] = []
+            if not channel.permissions_for(ctx.guild.me).connect:
+                missing.append("Connect")
+            if not channel.permissions_for(ctx.guild.me).speak:
+                missing.append("Speak")
+            hint = f" Missing: {', '.join(missing)}." if missing else ""
+            await ctx.respond(
+                f"I cannot join that voice channel — missing permission.{hint} "
+                f"(Discord error {getattr(e, 'code', '?')})"
+            )
+            return None
         except Exception:
             self.bot.logger.exception("Failed to connect to voice channel")
             await ctx.respond(
@@ -173,6 +186,12 @@ class Play(commands.Cog):
             await ctx.respond('Please use the query handle.')
             return
 
+        checked_query: Any = await self.bot.cache.check_query(query) if self.bot.cache is not None else query
+        checked_query = self._normalize_query(checked_query) if checked_query else ''
+        if not checked_query:
+            await ctx.respond('Please supply a search term, URL or file.', delete_after=7)
+            return
+
         # Whole-album flow: resolve via MusicBrainz, then queue each track.
         if album:
             # Allow "Artist - Album" as a hint for MusicBrainz resolution.
@@ -186,8 +205,6 @@ class Play(commands.Cog):
             await self._play_album(ctx, player, album_query, artist_hint=artist_hint)
             return
         else:
-            checked_query: Any = await self.bot.cache.check_query(query)
-            checked_query = self._normalize_query(checked_query)
             results: list[Track] | Playlist | None = await player.get_tracks(query=checked_query)
 
             if not results:
@@ -547,6 +564,15 @@ class Play(commands.Cog):
                     await ctx.respond('The bot has no configured song path (SONG_PATH).', delete_after=7,)
                     return
                 os.makedirs(name = self.bot.local_songs_path, exist_ok = True)
+                # Never let a user-chosen song_name escape the library directory or
+                # masquerade as a different file type (path separators, '..', no extension).
+                song_name = os.path.basename(song_name.strip())
+                if not song_name or song_name.startswith('.') or not Cache.is_audio_filename(song_name):
+                    await ctx.respond(
+                        f'Invalid song name `{song_name}` — it must be a plain file name ending in an audio extension (e.g. `{os.path.splitext(attachment.filename or "song")[0]}.mp3`).',
+                        delete_after=10,
+                    )
+                    return
                 file_name = song_name
             else:
                 os.makedirs('/tmp', exist_ok=True)

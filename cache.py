@@ -6,6 +6,16 @@ class Cache:
     # Shared with the library scanner (BotClass) and the /play commands.
     AUDIO_EXTS = ('.mp3', '.m4a', '.flac', '.ogg', '.opus', '.wav', '.aac', '.aiff', '.wma', '.webm', '.mka', '.oga')
 
+    @staticmethod
+    def is_audio_filename(name: str) -> bool:
+        """True when a filename carries a real audio extension.
+
+        Files without an audio extension (e.g. 'Self Care- Honey Morello')
+        are skipped by the library scanner, watcher and /songs listing so
+        they cannot leak into autocomplete as ghost tracks.
+        """
+        return name.lower().endswith(Cache.AUDIO_EXTS)
+
     # The two tables this layer owns. Kept here so a single source of truth
     # documents the whole schema for the music bot.
     SCHEMA = """
@@ -65,7 +75,16 @@ class Cache:
         )
         return [row["title"] for row in rows]
 
-    async def check_query(self, query: str):
+    async def check_query(self, query: str) -> str | None:
+        """Map a free-text query to a cached track id.
+
+        Returns the cached id when a title matches closely, otherwise the raw
+        query (so it can be searched live). Returns None only when the query
+        is blank after stripping.
+        """
+        if not query or not query.strip():
+            return None
+        query = query.strip()
         try:
             async with self.db.acquire() as conn:
                 result = await conn.fetchrow(

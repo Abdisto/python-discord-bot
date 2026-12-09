@@ -139,16 +139,27 @@ async def on_application_command(ctx: discord.ApplicationContext):
 
 @bot.event
 async def on_application_command_error(ctx: discord.ApplicationContext, error: discord.ApplicationCommandInvokeError):
+    if isinstance(error.__cause__, discord.InteractionResponded):
+        return
+    if isinstance(error.__cause__, discord.Forbidden):
+        await ctx.respond(
+            "I'm missing the permissions needed for that command. Check the bot's role."
+        )
+        return
     bot.logger.error(bot.format(title=f'Exception thrown at {ctx.command}:\n', text=f'{error}\n{traceback.format_exc()}', mode=1))
     # Removed since mishandling can cause leakage of sensitive information.
     # Especially since unloading a cog will not prevent this issue.
     # Unloaded cogs won't be saved after a reboot of the system. Might add
     # await ctx.respond(f'Exception thrown at {ctx.command}: {error}.', delete_after=7,)
-    if isinstance(error.__cause__, discord.InteractionResponded):
-        return
-    bot_info = await bot.application_info()
-    await bot_info.owner.send(f'Exception thrown at {ctx.command}: {error}')
-    await ctx.respond(f'Error occured during {ctx.command} command.')
+    try:
+        bot_info = await bot.application_info()
+        await bot_info.owner.send(f'Exception thrown at {ctx.command}: {error}')
+    except Exception:
+        bot.logger.exception('Failed to DM owner about command error.')
+    try:
+        await ctx.respond(f'Error occured during {ctx.command} command.')
+    except discord.InteractionResponded:
+        pass
 
 @bot.before_invoke
 async def before_any_command(ctx: discord.ApplicationContext):
