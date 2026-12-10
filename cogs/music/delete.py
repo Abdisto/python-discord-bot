@@ -13,6 +13,8 @@ class Delete(commands.Cog):
     @commands.slash_command(name='delete', description='Deletes a song from the queue by index.')
     async def delete(self, ctx, index: int):
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
         queue = player.queue.get_queue()
 
         if not player.queue:

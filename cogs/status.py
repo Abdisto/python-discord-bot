@@ -25,7 +25,7 @@ class Status(commands.Cog):
     )
     async def status(self, ctx) -> None:
         # inspect(self.bot.cache.conn, methods=True)
-        if self.bot.player == []:
+        if not self.bot.players:
             await ctx.respond('No player.')
             # return
         # for player in self.bot.player:
@@ -33,38 +33,40 @@ class Status(commands.Cog):
         #         await ctx.respond(player.node.ping)
         #         inspect(player, methods=True)
         else:
-            node = self.bot.player[0].node
+            node = next(iter(self.bot.players.values())).node
             await ctx.respond(f'{node.ping}:{node.player_count}')
 
         # await ctx.respond()
 
+        try:
+            node = NodePool.get_node(identifier='MAIN')
 
-        node = NodePool.get_node(identifier='MAIN')
+            # GET /youtube -> refreshToken
 
-        # GET /youtube -> refreshToken
+            refreshToken = await node.send(
+                include_version=False,
+                method="GET",
+                path="youtube"
+            )
 
-        refreshToken = await node.send(
-            include_version = False, 
-            method="GET", 
-            path="youtube"
-        )
+            refreshToken = quote(refreshToken['refreshToken'])
 
-        refreshToken = quote(refreshToken['refreshToken'])
+            self.bot.logger.info(refreshToken)
 
-        self.bot.logger.info(refreshToken)
+            # GET /youtube/oauth/{refreshToken} -> refreshTokenInfo
 
-        # GET /youtube/oauth/{refreshToken} -> refreshTokenInfo
+            data = await node.send(
+                include_version=False,
+                method="GET",
+                path=f"youtube/oauth/{refreshToken}",
+            )
 
-        data = await node.send(
-            include_version = False,
-            method="GET",
-            path=f"youtube/oauth/{refreshToken}",
-        )
-
-        # print(data['text'])
-        # print('\n')
-        # print(JSON.from_data(data))
-        self.bot.logger.info(data)
+            # print(data['text'])
+            # print('\n')
+            # print(JSON.from_data(data))
+            self.bot.logger.info(data)
+        except Exception:
+            self.bot.logger.exception('status.py: youtube info lookup failed')
 
 def setup(bot):
     bot.add_cog(Status(bot))
