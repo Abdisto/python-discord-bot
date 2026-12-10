@@ -452,27 +452,90 @@ class Play(commands.Cog):
 
     @play.command(
         name='attachment',
-        description='playing a song with you uploading an attachment',)
+        description='play from an uploaded file or a YouTube URL',)
     @discord.option(
         name='attachment',
-        description='Upload a file to play',
+        description='upload an audio/video file to play',
         type=discord.Attachment,
-        required=True,)
+        required=False,)
+    @discord.option(
+        name='url',
+        description='YouTube video or playlist URL to play',
+        type=str,
+        required=False,)
     @discord.option(
         name='song_name',
-        description='If not supplied. Song will not be saved.',
+        description='if supplied, the file is saved to the library',
         type=str,
         required=False,)
     async def attachment(
         self,
         ctx: ApplicationContext,
-        attachment: discord.Attachment,
-        song_name: str,
+        attachment: discord.Attachment | None,
+        url: str | None,
+        song_name: str | None,
     ) -> None:
         await ctx.defer()
         guild_id: int | None = ctx.guild_id
         lock: Any = self.bot.get_player_lock(guild_id)
 
+        # If neither attachment nor URL is provided, return an error
+        if not attachment and not url:
+            await ctx.respond('Please provide either an attachment or a YouTube URL.', delete_after=7)
+            return
+
+        # If URL is provided, handle it like /play query
+        if url:
+            async with lock:
+                player: Any = self.bot.players.get(guild_id)
+                if player is None:
+                    player = await self.join_channel(ctx)
+                if player is None:
+                    await ctx.respond("Failed to connect to the voice channel.")
+                    return
+                self.bot.players[guild_id] = player
+
+            checked_query: Any = await self.bot.cache.check_query(url) if self.bot.cache is not None else url
+            checked_query = self._normalize_query(checked_query) if checked_query else ''
+            if not checked_query:
+                await ctx.respond('Invalid or unsupported URL.', delete_after=7)
+                return
+
+            results: list[Track] | Playlist | None = await player.get_tracks(query=checked_query)
+            if not results:
+                await ctx.respond('No results were found for that URL.', delete_after=7)
+                return
+
+            async with lock:
+                track_count = 0
+                if isinstance(results, pomice.Playlist):
+                    # Playlist — queue the first 20 tracks
+                    tracks_delta = min(20, len(results.tracks))
+                    await ctx.respond(f'Adding {tracks_delta} tracks from the playlist to the queue.')
+                    for i, track in enumerate(results.tracks[:tracks_delta]):
+                        track.requester = ctx.author
+                        player.queue.put(item=track)
+                        track_count += 1
+                        if not player.is_playing:
+                            await player.do_next(bot=self.bot)
+                else:
+                    # Single track
+                    track: Any = results[0] if isinstance(results, list) else results
+                    track.requester = ctx.author
+                    track.identifier = url
+                    player.queue.put(track)
+                    track_count += 1
+                    if not player.is_playing:
+                        await player.do_next(bot=self.bot)
+
+                await ctx.respond(f'Added {track_count} track(s) to the queue.', delete_after=7)
+                await player.queue_update(qu_ctx=None)
+
+            async with lock:
+                await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
+            return
+
+        # Otherwise, process the uploaded attachment (existing logic)
         async with lock:
             player: Any = self.bot.players.get(guild_id)
             if player is None:
