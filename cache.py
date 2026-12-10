@@ -75,6 +75,27 @@ class Cache:
         )
         return [row["title"] for row in rows]
 
+    async def album_match(self, query: str) -> list[str]:
+        """Fuzzy-match a free-text query against cached album names (pg_trgm similarity)."""
+        if not query or not query.strip():
+            return []
+        try:
+            async with self.db.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT name, artist_id, similarity(name, $1) AS sim
+                    FROM albums
+                    WHERE similarity(name, $1) > 0.3
+                    ORDER BY sim DESC
+                    LIMIT 25
+                    """,
+                    query.strip(),
+                )
+            return [f"{row['artist_id']} - {row['name']}" if row["artist_id"] else row["name"] for row in rows]
+        except Exception:
+            self.logger.exception("Failed to match album query %r", query)
+            return []
+
     async def check_query(self, query: str) -> str | None:
         """Map a free-text query to a cached track id.
 

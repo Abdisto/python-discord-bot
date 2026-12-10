@@ -75,6 +75,18 @@ class Play(commands.Cog):
             self.bot.logger.exception("Autocomplete failed")
             return [ctx.value] if ctx.value else []
 
+    async def autocomplete_album(self, ctx: discord.AutocompleteContext) -> list[str] | Any:
+        """Autocomplete for /play album: cached album names via pg_trgm fuzzy match."""
+        try:
+            query: str = ctx.value.strip()
+            if self.bot.cache is None or not query:
+                return [query] if query else []
+            matches: Any = await self.bot.cache.album_match(query)
+            return matches[:25]
+        except Exception:
+            self.bot.logger.exception("Album autocomplete failed")
+            return [ctx.value] if ctx.value else []
+
     play: SlashCommandGroup = discord.SlashCommandGroup(name = 'play', description = 'playing music')
 
     @staticmethod
@@ -156,7 +168,6 @@ class Play(commands.Cog):
             Option(name='query', description='Your url or searchterm', autocomplete=autocomplete_query, required=True),
             Option(name='playlist_from', description='If only, will play from x→x+20', type=int, required=False, default=1),
             Option(name='playlist_to', description='If only will play from 1→x', type=int, required=False, default=None),
-            Option(name='album', description='Play the whole album the track belongs to (resolved via MusicBrainz)', type=bool, required=False, default=False),
         ]
     )
     async def query(
@@ -165,7 +176,6 @@ class Play(commands.Cog):
         query: str,
         playlist_from: int,
         playlist_to: int,
-        album: bool,
     ) -> None:
         await ctx.defer()
         guild_id: int | None = ctx.guild_id
@@ -192,24 +202,11 @@ class Play(commands.Cog):
             await ctx.respond('Please supply a search term, URL or file.', delete_after=7)
             return
 
-        # Whole-album flow: resolve via MusicBrainz, then queue each track.
-        if album:
-            # Allow "Artist - Album" as a hint for MusicBrainz resolution.
-            artist_hint: str | None = None
-            album_query = query
-            if ' - ' in query:
-                parts = [p.strip() for p in query.split(' - ', 1)]
-                if len(parts) == 2:
-                    artist_hint = parts[0]
-                    album_query = parts[1]
-            await self._play_album(ctx, player, album_query, artist_hint=artist_hint)
-            return
-        else:
-            results: list[Track] | Playlist | None = await player.get_tracks(query=checked_query)
+        results: list[Track] | Playlist | None = await player.get_tracks(query=checked_query)
 
-            if not results:
-                await ctx.respond('No results were found for that search term.', delete_after=7,)
-                return
+        if not results:
+            await ctx.respond('No results were found for that search term.', delete_after=7,)
+            return
 
         async with lock:
             if isinstance(results, pomice.Playlist):
@@ -400,13 +397,15 @@ class Play(commands.Cog):
                 await player.queue_update(qu_ctx=None)
                 await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
 
-    async def _play_local_file(self, ctx, file_path: str, song_name: str | None = None) -> None:
-        """Resolve an existing local audio file to a track and queue + play it.
-
-        Shared by ``/play file`` (pick from the library) and the attachment
-        path. Lavalink decodes the file; pomice routes the path as a local
-        track when the file's directory exists on disk.
-        """
+    @play.command(
+        name='album',
+        description='play a whole album — resolves it via MusicBrainz and queues every track',
+        options=[
+            Option(name='album', description='Album name, or `artist - album`', autocomplete=autocomplete_album, required=True),
+        ]
+    )
+    async def album(self, ctx: ApplicationContext, album: str) -> None:
+        await ctx.defer()
         guild_id: int | None = ctx.guild_id
         lock: Any = self.bot.get_player_lock(guild_id)
 
@@ -415,75 +414,20 @@ class Play(commands.Cog):
             if player is None:
                 player = await self.join_channel(ctx)
             if player is None:
-                await ctx.respond("Failed to connect to the voice channel.")
+                await ctx.respond('Failed to connect to the voice channel.', delete_after=7)
                 return
             self.bot.players[guild_id] = player
 
-        display_name: str = song_name if song_name else os.path.splitext(os.path.basename(file_path))[0]
+        # Accept "Artist - Album" as a hint for MusicBrainz resolution.
+        artist_hint: str | None = None
+        album_query = album
+        if ' - ' in album:
+            parts = [p.strip() for p in album.split(' - ', 1)]
+            if len(parts) == 2:
+                artist_hint = parts[0]
+                album_query = parts[1]
 
-        results: Any = await player.get_tracks(query=file_path)
-        if not results:
-            await ctx.respond(f'Could not load `{os.path.basename(file_path)}` as a track.', delete_after=7,)
-            return
-
-        track: Any = results[0]
-        track.requester = ctx.author
-        track.identifier = file_path
-        track.title = display_name
-        track.uri = 'local'
-
-        async with lock:
-            await ctx.respond(f'Added `{track}` to the queue.', delete_after=7,)
-            player.queue.put(track)
-            await player.queue_update(qu_ctx=None)
-
-        try:
-            await self.bot.cache.data_parser(track.title, track.identifier)
-        except Exception:
-            self.bot.logger.exception('')
-
-        async with lock:
-            if not player.is_playing:
-                await player.do_next(bot=self.bot)
-
-            await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
-
-    @play.command(
-        name='file',
-        description='play a song from the bot\'s local library (SONG_PATH)',
-        options=[
-            Option(name='name', description='Part of the song filename to search for', required=True),
-        ]
-    )
-    async def file(self, ctx: ApplicationContext, name: str) -> None:
-        await ctx.defer()
-
-        songs = _audio_files_in(self.bot.local_songs_path or '')
-        if not songs:
-            await ctx.respond(
-                'The bot has no local songs to play yet. Upload one with `/play attachment`.',
-                delete_after=7,
-            )
-            return
-
-        needle = name.lower()
-        matches = [f for f in songs if needle in os.path.basename(f).lower()]
-        if not matches:
-            sample = ', '.join(os.path.splitext(os.path.basename(f))[0] for f in songs[:8])
-            suffix = '' if len(songs) <= 8 else f' … (+{len(songs)-8} more, use `/songs` to list)'
-            await ctx.respond(
-                f'No song matching `{name}`. In the library: {sample}{suffix}',
-                delete_after=10,
-            )
-            return
-
-        if len(matches) > 1:
-            listing = '\n'.join(f'  • {os.path.splitext(os.path.basename(f))[0]}' for f in matches[:25])
-            more = f'\n  … and {len(matches)-25} more' if len(matches) > 25 else ''
-            await ctx.respond(f'Multiple matches — be more specific:\n{listing}{more}', delete_after=15,)
-            return
-
-        await self._play_local_file(ctx, matches[0])
+        await self._play_album(ctx, player, album_query, artist_hint=artist_hint)
 
     @commands.slash_command(name='songs', description='List the songs in the bot\'s local library.')
     async def songs(self, ctx: ApplicationContext) -> None:
@@ -496,14 +440,14 @@ class Play(commands.Cog):
 
         embed = discord.Embed(
             title=f'Local library ({len(songs)} songs)',
-            description='Most recent first. Play one with `/play file <name>`.',
+            description='Most recent first. Play one with `/play query <name>`.',
             colour=0x264971,
         )
         for i, f in enumerate(songs[:25], start=1):
             title = os.path.splitext(os.path.basename(f))[0]
             embed.add_field(name=str(i), value=f'`{title}`', inline=False)
         if len(songs) > 25:
-            embed.set_footer(text=f'Showing {25} of {len(songs)} — search with `/play file <name>`.')
+            embed.set_footer(text=f'Showing {25} of {len(songs)} — search with `/play query <name>`.')
         await ctx.respond(embed=embed, delete_after=None)
 
     @play.command(
