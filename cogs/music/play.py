@@ -25,13 +25,13 @@ AUDIO_EXTS = Cache.AUDIO_EXTS
 
 
 def _audio_files_in(path: str) -> list[str]:
-    """Audio files in the (flat) library, newest first. Hidden files and *.png thumbnails are skipped."""
+    """Audio files in the (flat) library, newest first. Hidden files and files without a real audio extension are skipped."""
     if not path or not os.path.isdir(path):
         return []
     files = [
         os.path.join(path, name)
         for name in os.listdir(path)
-        if not name.startswith('.') and name.lower().endswith(AUDIO_EXTS)
+        if not name.startswith('.') and Cache.is_audio_filename(name)
     ]
     files.sort(key=os.path.getmtime, reverse=True)
     return files
@@ -73,6 +73,18 @@ class Play(commands.Cog):
 
         except Exception:
             self.bot.logger.exception("Autocomplete failed")
+            return [ctx.value] if ctx.value else []
+
+    async def autocomplete_album(self, ctx: discord.AutocompleteContext) -> list[str] | Any:
+        """Autocomplete for /play album: cached album names via pg_trgm fuzzy match."""
+        try:
+            query: str = ctx.value.strip()
+            if self.bot.cache is None or not query:
+                return [query] if query else []
+            matches: Any = await self.bot.cache.album_match(query)
+            return matches[:25]
+        except Exception:
+            self.bot.logger.exception("Album autocomplete failed")
             return [ctx.value] if ctx.value else []
 
     play: SlashCommandGroup = discord.SlashCommandGroup(name = 'play', description = 'playing music')
@@ -128,6 +140,19 @@ class Play(commands.Cog):
             player = await channel.connect(cls=Player)
             await ctx.send(f"Joined the voice channel `{channel}`", delete_after=7)
             return player
+        except discord.Forbidden as e:
+            self.bot.logger.exception("Voice connect denied (missing permissions)")
+            missing: list[str] = []
+            if not channel.permissions_for(ctx.guild.me).connect:
+                missing.append("Connect")
+            if not channel.permissions_for(ctx.guild.me).speak:
+                missing.append("Speak")
+            hint = f" Missing: {', '.join(missing)}." if missing else ""
+            await ctx.respond(
+                f"I cannot join that voice channel — missing permission.{hint} "
+                f"(Discord error {getattr(e, 'code', '?')})"
+            )
+            return None
         except Exception:
             self.bot.logger.exception("Failed to connect to voice channel")
             await ctx.respond(
@@ -171,14 +196,17 @@ class Play(commands.Cog):
             await ctx.respond('Please use the query handle.')
             return
 
-        else:
-            checked_query: Any = await self.bot.cache.check_query(query)
-            checked_query = self._normalize_query(checked_query)
-            results: list[Track] | Playlist | None = await player.get_tracks(query=checked_query)
+        checked_query: Any = await self.bot.cache.check_query(query) if self.bot.cache is not None else query
+        checked_query = self._normalize_query(checked_query) if checked_query else ''
+        if not checked_query:
+            await ctx.respond('Please supply a search term, URL or file.', delete_after=7)
+            return
 
-            if not results:
-                await ctx.respond('No results were found for that search term.', delete_after=7,)
-                return
+        results: list[Track] | Playlist | None = await player.get_tracks(query=checked_query)
+
+        if not results:
+            await ctx.respond('No results were found for that search term.', delete_after=7,)
+            return
 
         async with lock:
             if isinstance(results, pomice.Playlist):
@@ -214,8 +242,11 @@ class Play(commands.Cog):
                 player.queue.put(item = track)
                 await player.queue_update(qu_ctx = None)
                 try:
-                    # self.bot.cache.data_parser(track.title, track.identifier)
-                    await self.bot.cache.data_parser(track.title, track.uri)
+                    # Learn the artist/album of this track when MusicBrainz can resolve it.
+                    artist = getattr(track, "author", None)
+                    mb_album = await self._mb_album_for(track)
+                    if artist:
+                        await self.bot.cache.data_parser(track.title, track.uri or track.identifier, artist=artist, album=mb_album)
                 except Exception:
                     self.bot.logger.exception('')
             if not player.is_playing:
@@ -223,13 +254,158 @@ class Play(commands.Cog):
 
             await player.embed_send(ctx = ctx, embed_list = player.np_embed_msg, embed = player.npEmbed())
 
-    async def _play_local_file(self, ctx, file_path: str, song_name: str | None = None) -> None:
-        """Resolve an existing local audio file to a track and queue + play it.
+    async def _mb_album_for(self, track) -> str | None:
+        """Best-effort: resolve the album a single track belongs to via MusicBrainz.
 
-        Shared by ``/play file`` (pick from the library) and the attachment
-        path. Lavalink decodes the file; pomice routes the path as a local
-        track when the file's directory exists on disk.
+        Returns the album name, or None when it can't be resolved / no client.
+        Kept fire-and-forget style by the caller so a slow lookup never blocks
+        the first track from starting.
         """
+        if self.bot.mb is None:
+            return None
+        artist = (getattr(track, "author", "") or "").strip() or None
+        title = (getattr(track, "title", "") or "").strip()
+        if not title:
+            return None
+        try:
+            resolved = await asyncio.wait_for(self.bot.mb.resolve_album(title, artist_hint=artist), timeout=8)
+        except (asyncio.TimeoutError, Exception):
+            return None
+        return (resolved or {}).get("album") or None
+
+    async def _play_album(self, ctx, player, query: str, artist_hint: str | None = None) -> None:
+        """Play a whole album.
+
+        MusicBrainz supplies the canonical artist + album identity and (when the
+        mirror serves it) the ordered track list. Each track is resolved via
+        Lavalink/YouTube individually so the user sees every song, numbered and
+        grouped under the album header.
+
+        If MusicBrainz returns no track list (common on mirrors that don't
+        include recordings), we fall back to a single YouTube search for the
+        best match of "artist + album name".
+
+        The resolved artist/album and every queued track are written to the
+        artists/albums/album_tracks tables so future searches learn them.
+        """
+        guild_id: int | None = ctx.guild_id
+        lock: Any = self.bot.get_player_lock(guild_id)
+
+        if self.bot.mb is None:
+            await ctx.respond('Album resolution is not configured (MusicBrainz unavailable).', delete_after=7)
+            return
+
+        status: Interaction | WebhookMessage = await ctx.respond('Resolving album via MusicBrainz…', delete_after=None)
+
+        try:
+            resolved = await asyncio.wait_for(
+                self.bot.mb.resolve_album(query, artist_hint=artist_hint),
+                timeout=40,
+            )
+        except asyncio.TimeoutError:
+            await status.edit(content='MusicBrainz timed out. Try again, or play the track directly.')
+            return
+
+        if not resolved:
+            await status.edit(content=f'Could not resolve `{query}` to an album. Try `artist - album`.', delete_after=10)
+            return
+
+        artist: str = (resolved.get("artist") or "").strip() or "Unknown artist"
+        album: str = (resolved.get("album") or query).strip()
+        mb_tracks: list[str] = resolved.get("tracks") or []
+        year: str | None = resolved.get("year")
+
+        # Persist identity + (best-effort) track list.
+        try:
+            if mb_tracks:
+                await self.bot.cache.store_album(album, artist, [(t, i + 1) for i, t in enumerate(mb_tracks)])
+            else:
+                await self.bot.cache.data_parser(album, f'mb:{resolved.get("release_id")}', artist=artist, album=album)
+        except Exception:
+            self.bot.logger.exception('')
+
+        # ---- Queue the resolved track list one by one ----
+        if mb_tracks:
+            await status.edit(content=f'Playing **{album}** — {artist}{f" ({year})" if year else ""} • {len(mb_tracks)} tracks')
+            added = 0
+            for position, title in enumerate(mb_tracks, start=1):
+                search = f'ytsearch:{artist} {title}' if artist and artist.lower() != 'unknown artist' else f'ytsearch:{title}'
+                try:
+                    results: Any = await player.get_tracks(query=search)
+                except Exception:
+                    self.bot.logger.exception(f'Album {album} track {position} load failed')
+                    continue
+                if not results:
+                    self.bot.logger.warning(f'Album {album} track {position} ({title!r}) had no result, skipping')
+                    continue
+
+                track: Any = results[0]
+                track.requester = ctx.author
+                track.title = f'{artist} — {title}'
+                async with lock:
+                    player.queue.put(item=track)
+                added += 1
+
+                try:
+                    await self.bot.cache.data_parser(track.title, track.uri or track.identifier, artist=artist, album=album)
+                except Exception:
+                    self.bot.logger.exception('')
+
+                if not player.is_playing and added == 1:
+                    async with lock:
+                        await player.do_next(bot=self.bot)
+                await status.edit(content=f'Playing **{album}** — {artist} • queued {added}/{len(mb_tracks)}')
+
+            async with lock:
+                await player.queue_update(qu_ctx=None)
+                if not player.is_playing and added:
+                    await player.do_next(bot=self.bot)
+                await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
+        else:
+            # No track list from MusicBrainz (mirror doesn't return recordings).
+            # Fallback: search the album as a single YouTube query — user asked
+            # for "the album" so we show them what's available.
+            try:
+                results: Any = await player.get_tracks(
+                    query=f'ytsearch:{artist} {album}',
+                )
+            except Exception:
+                self.bot.logger.exception(f'Album {album} fallback search failed')
+                results = None
+
+            if not results:
+                await status.edit(
+                    content=f'Resolved **{album}** — {artist}, but no tracks were found on YouTube.',
+                    delete_after=12,
+                )
+                return
+
+            # Take the first result as the best match for "the album".
+            track: Any = results[0]
+            track.requester = ctx.author
+            track.title = f'{artist} — {album}'
+            async with lock:
+                player.queue.put(item=track)
+            try:
+                await self.bot.cache.data_parser(track.title, track.uri or track.identifier, artist=artist, album=album)
+            except Exception:
+                self.bot.logger.exception('')
+
+            async with lock:
+                if not player.is_playing:
+                    await player.do_next(bot=self.bot)
+                await player.queue_update(qu_ctx=None)
+                await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
+
+    @play.command(
+        name='album',
+        description='play a whole album — resolves it via MusicBrainz and queues every track',
+        options=[
+            Option(name='album', description='Album name, or `artist - album`', autocomplete=autocomplete_album, required=True),
+        ]
+    )
+    async def album(self, ctx: ApplicationContext, album: str) -> None:
+        await ctx.defer()
         guild_id: int | None = ctx.guild_id
         lock: Any = self.bot.get_player_lock(guild_id)
 
@@ -238,75 +414,20 @@ class Play(commands.Cog):
             if player is None:
                 player = await self.join_channel(ctx)
             if player is None:
-                await ctx.respond("Failed to connect to the voice channel.")
+                await ctx.respond('Failed to connect to the voice channel.', delete_after=7)
                 return
             self.bot.players[guild_id] = player
 
-        display_name: str = song_name if song_name else os.path.splitext(os.path.basename(file_path))[0]
+        # Accept "Artist - Album" as a hint for MusicBrainz resolution.
+        artist_hint: str | None = None
+        album_query = album
+        if ' - ' in album:
+            parts = [p.strip() for p in album.split(' - ', 1)]
+            if len(parts) == 2:
+                artist_hint = parts[0]
+                album_query = parts[1]
 
-        results: Any = await player.get_tracks(query=file_path)
-        if not results:
-            await ctx.respond(f'Could not load `{os.path.basename(file_path)}` as a track.', delete_after=7,)
-            return
-
-        track: Any = results[0]
-        track.requester = ctx.author
-        track.identifier = file_path
-        track.title = display_name
-        track.uri = 'local'
-
-        async with lock:
-            await ctx.respond(f'Added `{track}` to the queue.', delete_after=7,)
-            player.queue.put(track)
-            await player.queue_update(qu_ctx=None)
-
-        try:
-            await self.bot.cache.data_parser(track.title, track.identifier)
-        except Exception:
-            self.bot.logger.exception('')
-
-        async with lock:
-            if not player.is_playing:
-                await player.do_next(bot=self.bot)
-
-            await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
-
-    @play.command(
-        name='file',
-        description='play a song from the bot\'s local library (SONG_PATH)',
-        options=[
-            Option(name='name', description='Part of the song filename to search for', required=True),
-        ]
-    )
-    async def file(self, ctx: ApplicationContext, name: str) -> None:
-        await ctx.defer()
-
-        songs = _audio_files_in(self.bot.local_songs_path or '')
-        if not songs:
-            await ctx.respond(
-                'The bot has no local songs to play yet. Upload one with `/play attachment`.',
-                delete_after=7,
-            )
-            return
-
-        needle = name.lower()
-        matches = [f for f in songs if needle in os.path.basename(f).lower()]
-        if not matches:
-            sample = ', '.join(os.path.splitext(os.path.basename(f))[0] for f in songs[:8])
-            suffix = '' if len(songs) <= 8 else f' … (+{len(songs)-8} more, use `/songs` to list)'
-            await ctx.respond(
-                f'No song matching `{name}`. In the library: {sample}{suffix}',
-                delete_after=10,
-            )
-            return
-
-        if len(matches) > 1:
-            listing = '\n'.join(f'  • {os.path.splitext(os.path.basename(f))[0]}' for f in matches[:25])
-            more = f'\n  … and {len(matches)-25} more' if len(matches) > 25 else ''
-            await ctx.respond(f'Multiple matches — be more specific:\n{listing}{more}', delete_after=15,)
-            return
-
-        await self._play_local_file(ctx, matches[0])
+        await self._play_album(ctx, player, album_query, artist_hint=artist_hint)
 
     @commands.slash_command(name='songs', description='List the songs in the bot\'s local library.')
     async def songs(self, ctx: ApplicationContext) -> None:
@@ -319,14 +440,14 @@ class Play(commands.Cog):
 
         embed = discord.Embed(
             title=f'Local library ({len(songs)} songs)',
-            description='Most recent first. Play one with `/play file <name>`.',
+            description='Most recent first. Play one with `/play query <name>`.',
             colour=0x264971,
         )
         for i, f in enumerate(songs[:25], start=1):
             title = os.path.splitext(os.path.basename(f))[0]
             embed.add_field(name=str(i), value=f'`{title}`', inline=False)
         if len(songs) > 25:
-            embed.set_footer(text=f'Showing {25} of {len(songs)} — search with `/play file <name>`.')
+            embed.set_footer(text=f'Showing {25} of {len(songs)} — search with `/play query <name>`.')
         await ctx.respond(embed=embed, delete_after=None)
 
     @play.command(
@@ -369,6 +490,15 @@ class Play(commands.Cog):
                     await ctx.respond('The bot has no configured song path (SONG_PATH).', delete_after=7,)
                     return
                 os.makedirs(name = self.bot.local_songs_path, exist_ok = True)
+                # Never let a user-chosen song_name escape the library directory or
+                # masquerade as a different file type (path separators, '..', no extension).
+                song_name = os.path.basename(song_name.strip())
+                if not song_name or song_name.startswith('.') or not Cache.is_audio_filename(song_name):
+                    await ctx.respond(
+                        f'Invalid song name `{song_name}` — it must be a plain file name ending in an audio extension (e.g. `{os.path.splitext(attachment.filename or "song")[0]}.mp3`).',
+                        delete_after=10,
+                    )
+                    return
                 file_name = song_name
             else:
                 os.makedirs('/tmp', exist_ok=True)

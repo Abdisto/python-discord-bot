@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, LiteralString
 
+import aiohttp
 import asyncpg
 import discord
 from asyncpg.pool import Pool
@@ -16,6 +17,7 @@ from watchfiles import awatch, Change
 
 from cache import Cache
 from cogs.music.player import Player
+from musicbrainz import MusicBrainz
 
 FORMAT = '%(message)s'
 logging.basicConfig(
@@ -41,6 +43,11 @@ class BotClass(discord.Bot):
 
         self.db: Pool | None = None
         self.cache: Cache | None = None
+        # NOTE: do NOT name this self.http — discord.Client reserves self.http
+        # for its internal HTTPClient (used by login()/API calls). Colliding
+        # here breaks bot.login with "'NoneType' object has no attribute 'static_login'".
+        self.aiohttp_session: aiohttp.ClientSession | None = None
+        self.mb = None
 
         self.node = None
         self.public_ip: str | None = None
@@ -51,30 +58,95 @@ class BotClass(discord.Bot):
         logging.getLogger(name = 'discord.gateway').setLevel(logging.CRITICAL)
         logging.getLogger(name = 'discord.client').setLevel(logging.CRITICAL)
 
-    async def initialize(self):
-        await self._ensure_library_dir()
-        self.db = await asyncpg.create_pool(
-            user="discordBot",
-            database="discordQuery",
-            host=os.getenv("DB_HOST", "localhost"),
-            port=int(os.getenv("DB_PORT", "5432")),
+    async def _connect_to_db(self):
+        """Build the Postgres connection and return a live pool.
+
+        The devenv Postgres service exposes a Unix socket (robust: it works
+        without a fixed TCP port) and listens on 127.0.0.1:5432. We prefer the
+        socket directory when it is available and fall back to TCP, trying 5432
+        first and 5433 second for compatibility. asyncpg treats a *directory*
+        ``host`` as a Unix-socket directory, so this needs no extra flag.
+        """
+        user = os.getenv("DB_USER", "discordBot")
+        database = os.getenv("DB_NAME", "discordQuery")
+        base_kwargs = dict(
+            user=user,
+            database=database,
             min_size=1,
             max_size=10,
             command_timeout=10.0,
         )
+
+        # Prefer a Unix socket: it needs no fixed TCP port and works for
+        # both the local devenv service and a remote one. The devenv service
+        # puts its socket in a hash directory, so discover it if we don't
+        # already know it.
+        socket_dir = os.getenv("DB_SOCKET")
+        if not socket_dir:
+            for base in (
+                f"/run/user/{os.getuid()}",
+                "/run/user/0",
+            ):
+                if os.path.isdir(base):
+                    for entry in sorted(os.listdir(base)):
+                        candidate = os.path.join(base, entry, "postgres")
+                        if os.path.isdir(candidate) and os.path.exists(
+                            os.path.join(candidate, ".s.PGSQL.5432")
+                        ):
+                            socket_dir = candidate
+                            break
+                if socket_dir:
+                    break
+
+        candidates: list[dict[str, object]] = []
+        if socket_dir and os.path.isdir(socket_dir):
+            candidates.append({**base_kwargs, "host": socket_dir})
+        host = os.getenv("DB_HOST", "localhost")
+        port = os.getenv("DB_PORT", "5432")
+        if not str(port).isdigit() or int(port) <= 0:
+            port = "5432"
+        candidates.append({**base_kwargs, "host": host, "port": int(port)})
+        if int(port) != 5432:
+            candidates.append({**base_kwargs, "host": host, "port": 5432})
+
+        attempts: list[str] = []
+        last_error: BaseException | None = None
+        for candidate in candidates:
+            is_socket = "port" not in candidate
+            target = str(candidate["host"]) if is_socket else f"{candidate['host']}:{candidate['port']}"
+            try:
+                pool = await asyncpg.create_pool(**candidate)
+                async with pool.acquire() as conn:
+                    await conn.fetchval("SELECT 1")  # prove the pool actually connects
+                attempts.append(f"connected to {target}")
+                return pool
+            except Exception as exc:  # noqa: BLE001 - collect every candidate's failure for a clear message
+                attempts.append(f"{target} failed: {exc.__class__.__name__}: {exc}")
+                last_error = exc
+                try:
+                    await pool.close()
+                except Exception:
+                    pass
+
+        detail = "; ".join(attempts) if attempts else "no connection targets configured"
+        raise RuntimeError(
+            "Could not connect to PostgreSQL (discordBot/discordQuery). "
+            f"{detail}. "
+            "Check that the devenv Postgres service is running and that "
+            "DB_SOCKET / DB_HOST / DB_PORT point at it."
+        ) from last_error
+
+    async def initialize(self):
+        await self._ensure_library_dir()
+        self.db = await self._connect_to_db()
         self.logger.info(msg = "PostgreSQL Database pool created")
         async with self.db.acquire() as conn:
-            result: Any = await conn.execute('''
-                CREATE TABLE IF NOT EXISTS tracks(
-                    id TEXT PRIMARY KEY,
-                    title TEXT,
-                    weight INTEGER
-                )
-            ''')
-            if result == "CREATE TABLE":
-                self.logger.info(msg = "PostgreSQL Table created")
+            for ddl in (Cache.SCHEMA, Cache.SCHEMA_ALBUM, Cache.SCHEMA_ALBUM_TRACK):
+                await conn.execute(ddl.strip())
 
-        self.cache = Cache(self.db, self.logger)
+        self.aiohttp_session = aiohttp.ClientSession()
+        self.mb = MusicBrainz(self.aiohttp_session, self.logger)
+        self.cache = Cache(self.db, self.logger, musicbrainz=self.mb)
         self.logger.info(msg = "Cache initialized")
         # inspect(self.cache)
 
@@ -90,7 +162,7 @@ class BotClass(discord.Bot):
             return []
         files = [
             entry for entry in path.iterdir()
-            if entry.is_file() and entry.suffix.lower() in Cache.AUDIO_EXTS
+            if entry.is_file() and not entry.name.startswith('.') and Cache.is_audio_filename(entry.name)
         ]
         files.sort(key=lambda entry: entry.stat().st_mtime, reverse=True)
         return files
@@ -148,7 +220,7 @@ class BotClass(discord.Bot):
                     if change not in (Change.added, Change.modified):
                         continue
                     file_path = Path(folder) / filename
-                    if not file_path.is_file() or file_path.suffix.lower() not in Cache.AUDIO_EXTS:
+                    if not file_path.is_file() or file_path.name.startswith('.') or not Cache.is_audio_filename(file_path.name):
                         continue
                     try:
                         await self._upsert_library_file(file_path)

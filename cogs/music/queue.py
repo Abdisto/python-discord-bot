@@ -1,4 +1,3 @@
-from contextlib import suppress
 import datetime
 
 import discord
@@ -25,7 +24,7 @@ class Queue(commands.Cog):
         q = player.queue.get_queue()
 
         if q == [] and not (self.bot.voice_clients and self.bot.voice_clients[0].is_playing):
-            return await ctx.respond(                
+            return await ctx.respond(
                 'Bot is not playing anything and the queue is empty.',
                 delete_after=7,
             )
