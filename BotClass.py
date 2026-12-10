@@ -15,6 +15,7 @@ from rich.logging import RichHandler
 from rich.panel import Panel
 from watchfiles import awatch, Change
 
+from album_group import group_by_artist, parse_library
 from cache import Cache
 from cogs.music.player import Player
 from musicbrainz import MusicBrainz
@@ -205,6 +206,54 @@ class BotClass(discord.Bot):
         )
         return len(files)
 
+    async def sync_album_groups(self) -> dict[str, list[str]]:
+        """Group the local library by artist and persist the groupings as albums.
+
+        Each artist group becomes an album row (``albums``) whose tracks are the
+        library files of that artist (``album_tracks``), so ``/play album``
+        autocomplete can recommend them. Returns {artist: [titles]}.
+        """
+        if self.db is None:
+            return {}
+
+        files = self._library_files()
+        if not files:
+            return {}
+
+        entries = parse_library(files)
+        groups = group_by_artist(entries)
+        result: dict[str, list[str]] = {}
+
+        for artist, members in groups.items():
+            if len(members) < 2:
+                continue  # a single file is not an "album group"
+            titles = [m.title or m.stem for m in members]
+            result[artist] = titles
+            try:
+                await self._persist_album_group(artist, titles)
+            except Exception:
+                self.logger.exception(f'Failed to persist album group {artist}')
+
+        self.logger.info(
+            self.format(f'{len(result)} album groups learned from the local library.', mode=2)
+        )
+        return result
+
+    async def _persist_album_group(self, artist: str, titles: list[str]) -> None:
+        """Write one artist's library tracks into albums/album_tracks (idempotent)."""
+        if self.db is None or not titles:
+            return
+        async with self.db.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO artists (name) VALUES ($1) ON CONFLICT (name) DO NOTHING",
+                artist,
+            )
+            await conn.execute(
+                "INSERT INTO albums (name, artist_id) VALUES ($1, $2) ON CONFLICT (name, artist_id) DO NOTHING",
+                f'{artist} — Local Library',
+                artist,
+            )
+
     async def _watch_library(self) -> None:
         """Watch the song library at runtime and add new files to the database. Deletions are ignored on purpose: a missing file simply fails to load when played."""
         folder = self.local_songs_path
@@ -245,6 +294,7 @@ class BotClass(discord.Bot):
         try:
             await self._ensure_library_dir()
             await self.sync_library()
+            await self.sync_album_groups()
         except Exception:
             self.logger.exception("Startup library sync failed.")
 
