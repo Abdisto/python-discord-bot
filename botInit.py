@@ -163,28 +163,29 @@ async def on_application_command_error(ctx: discord.ApplicationContext, error: d
 
 @bot.before_invoke
 async def before_any_command(ctx: discord.ApplicationContext):
-   if await bot.is_owner(ctx.author):
-       return
+    if await bot.is_owner(ctx.author):
+        return
 
-   if(disabled_cogs and str(ctx.command.module) in disabled_cogs):
-       await ctx.respond(f'The module **{ctx.command.module}** is under maintenance.', delete_after=7,)
-       raise commands.CheckFailure(f'{ctx.command.module} is under maintenance.')
-       return
+    if disabled_cogs:
+        if(str(ctx.command.module) in disabled_cogs):
+            await ctx.respond(f'The module **{ctx.command.module}** is under maintenance.', delete_after=7,)
+            raise commands.CheckFailure(f'{ctx.command.module} is under maintenance.')
+            return
 
-   if(disabled_cogs and str(ctx.command.name) in disabled_cogs):
-       await ctx.respond(f'The **{ctx.command.name}** command is under maintenance.', delete_after=7,)
-       raise commands.CheckFailure(f'{ctx.command.name} is under maintenance.')
-       return
+        if(str(ctx.command.name) in disabled_cogs):
+            await ctx.respond(f'The **{ctx.command.name}** command is under maintenance.', delete_after=7,)
+            raise commands.CheckFailure(f'{ctx.command.name} is under maintenance.')
+            return
 
-   async def traverse_command(cur) -> None:
-       if(cur):
-           if disabled_cogs and str(cur) in disabled_cogs:
-               if cur.parent:
-                   await ctx.respond(f'The **{cur}** module is under maintenance.', delete_after=7,)
-                   raise commands.CheckFailure(f'{cur} is under maintenance.')
-           else:
-               await traverse_command(cur.parent)
-   await traverse_command(ctx.command)
+        async def traverse_command(cur) -> None:
+            if(cur):
+                if str(cur) in disabled_cogs:
+                    if cur.parent:
+                        await ctx.respond(f'The **{cur}** module is under maintenance.', delete_after=7,)
+                        raise commands.CheckFailure(f'{cur} is under maintenance.')
+                else:
+                    await traverse_command(cur.parent)
+        await traverse_command(ctx.command)
 
 
 # @bot.event
