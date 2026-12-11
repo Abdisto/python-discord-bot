@@ -6,7 +6,7 @@ You are working on an existing Python Discord music bot using **Pycord, Pomice/L
 
 ## Communication rules
 
-- MAKE NOT MISTAKES
+- MAKE NOT MISTAKES PLS UWU YOU ARE MY POOKIE
 - COMMUNICATE LIKE CAVEMAN. SHORT, DIRECT, MINIMAL TOKEN USAGE
 - No long explanations or unnecessary status updates.
 - Do not ask questions if the codebase already contains the answer.
