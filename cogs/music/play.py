@@ -536,7 +536,7 @@ class Play(commands.Cog):
         self,
         ctx: ApplicationContext,
         attachment: discord.Attachment,
-        song_name: str,
+        song_name: str | None = None,
     ) -> None:
         await ctx.defer()
         guild_id: int | None = ctx.guild_id
