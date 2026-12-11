@@ -17,6 +17,9 @@ class Cache:
 
     # The two tables this layer owns. Kept here so a single source of truth
     # documents the whole schema for the music bot.
+    SCHEMA_PG_TRGM = """
+        CREATE EXTENSION IF NOT EXISTS pg_trgm
+    """
     SCHEMA = """
         CREATE TABLE IF NOT EXISTS artists(
             name TEXT PRIMARY KEY

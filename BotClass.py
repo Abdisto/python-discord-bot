@@ -142,7 +142,7 @@ class BotClass(discord.Bot):
         self.db = await self._connect_to_db()
         self.logger.info(msg = "PostgreSQL Database pool created")
         async with self.db.acquire() as conn:
-            for ddl in (Cache.SCHEMA, Cache.SCHEMA_ALBUM, Cache.SCHEMA_ALBUM_TRACK):
+            for ddl in (Cache.SCHEMA_PG_TRGM, Cache.SCHEMA, Cache.SCHEMA_ALBUM, Cache.SCHEMA_ALBUM_TRACK):
                 await conn.execute(ddl.strip())
 
         self.aiohttp_session = aiohttp.ClientSession()

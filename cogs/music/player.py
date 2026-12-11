@@ -1,22 +1,26 @@
-from contextlib import suppress
 import asyncio
 import datetime
 import os
-
-import discord
-from discord.ext import commands
+from contextlib import suppress
 from urllib.parse import quote
 
+import discord
 import pomice
-
-from rich.text import Text
+from discord.ext import commands
+from rich import inspect
+from rich.color import Color
+from rich.progress import (
+    BarColumn,
+    Progress,
+    RenderableColumn,
+    SpinnerColumn,
+    Task,
+    TextColumn,
+)
 from rich.style import Style
 from rich.table import Column
-from rich.color import Color
-from rich.progress import Progress, SpinnerColumn, TextColumn, \
-                          BarColumn, RenderableColumn, Task
+from rich.text import Text
 
-from rich import inspect
 
 class PlaybackTimerColumn(RenderableColumn):
     def render(self, task: Task) -> Text:
@@ -146,8 +150,11 @@ class Player(pomice.Player):
                 message = await channel.fetch_message(msg_id)
                 await message.delete()
                 self.bot.logger.info(self.bot.format(f'Destroyed "Currently playing" embed in "{channel.name}" successfully.'))
-            except discord.errors.NotFound:
-                self.bot.logger.exception('')
+            except discord.NotFound:
+                self.bot.logger.debug(
+                    f'Currently playing embed {msg_id} '
+                    f'in {channel.name} was already deleted.'
+                )
         embed_list.clear()
 
     async def embed_delete(self) -> None:
