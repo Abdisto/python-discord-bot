@@ -139,3 +139,11 @@ Verify the following scenarios:
 - Add or update tests for the scenarios above.
 
 **Important:** Do not simply add another title-based duplicate check. The solution must distinguish local library files from externally discovered tracks using their actual identifiers and the configured library path.
+
+## TESTS (Only if feasable and not destructive since tokenless testing)
+- Add Test to the codebase that will expose obious issues.
+    - Checking if similarity exists with track_pgtrm.
+    - Checking if database queries work.
+    - Come up with further tests.
+    - Add Pill in README.md to indicate the amount passing tests
+        - For that add github actions if feasable
