@@ -204,9 +204,9 @@ class Play(commands.Cog):
             local_path = await self._download_youtube(query)
             if local_path:
                 query = local_path
-                await status.edit(content=f'Downloaded `{os.path.basename(local_path)}` — playing.', delete_after=None)
+                await status.edit(content=f'Downloaded `{os.path.basename(local_path)}` — playing.')
             else:
-                await status.edit(content='Download failed — trying to stream the URL directly.', delete_after=7)
+                await status.edit(content='Download failed — trying to stream the URL directly.')
 
         checked_query: Any = await self.bot.cache.check_query(query) if self.bot.cache is not None else query
         checked_query = self._normalize_query(checked_query) if checked_query else ''
@@ -376,7 +376,7 @@ class Play(commands.Cog):
             return
 
         if not resolved:
-            await status.edit(content=f'Could not resolve `{query}` to an album. Try `artist - album`.', delete_after=10)
+            await status.edit(content=f'Could not resolve `{query}` to an album. Try `artist - album`.')
             return
 
         artist: str = (resolved.get("artist") or "").strip() or "Unknown artist"
@@ -445,7 +445,6 @@ class Play(commands.Cog):
             if not results:
                 await status.edit(
                     content=f'Resolved **{album}** — {artist}, but no tracks were found on YouTube.',
-                    delete_after=12,
                 )
                 return
 

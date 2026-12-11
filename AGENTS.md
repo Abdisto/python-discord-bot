@@ -1,12 +1,28 @@
-# Fix Duplicate Local Music Tracks in Discord Bot
+# Task: Fix Local Music Duplication and Improve Playback Architecture
 
-## Context
+You are working on an existing Python Discord music bot using **Pycord, Pomice/Lavalink, PostgreSQL and asyncpg**.
 
-I'm developing a Python Discord music bot using Pycord, Pomice/Lavalink and PostgreSQL with `asyncpg`.
+**Inspect the existing codebase before making changes. Do not guess, rewrite unrelated systems, or introduce unnecessary complexity.**
 
-The bot has a local music library scanner that indexes audio files into a PostgreSQL table called `tracks`.
+## Communication rules
 
-The database stores tracks approximately as follows:
+- MAKE NOT MISTAKES
+- COMMUNICATE LIKE CAVEMAN. SHORT, DIRECT, MINIMAL TOKEN USAGE
+- No long explanations or unnecessary status updates.
+- Do not ask questions if the codebase already contains the answer.
+- Make changes directly in the existing codebase.
+- Avoid assumptions. Verify before modifying.
+- Do not claim tests pass unless you actually ran them.
+
+---
+
+## 1. Fix duplicate local tracks
+
+### Current architecture
+
+A local library scanner indexes audio files into PostgreSQL table `tracks`.
+
+Example:
 
 | Column | Example |
 |---|---|
@@ -14,136 +30,299 @@ The database stores tracks approximately as follows:
 | `title` | `music_name` |
 | `weight` | `20` |
 
-The library scanner is responsible for discovering local audio files and inserting them into the database.
+The scanner owns local file registration.
 
-The bot also has a playback cache in `cache.py`. This cache resolves user queries to existing track IDs using PostgreSQL fuzzy matching (`pg_trgm`).
+Playback cache in `cache.py` resolves queries through `Cache.check_query()`, using PostgreSQL fuzzy matching (`pg_trgm`).
 
-When a user searches for a track using `/play`, the following happens:
+Current playback flow:
 
-1. The user enters a query, e.g. `music_name`.
-2. `Cache.check_query()` searches the database for a matching track.
-3. If a match exists, its `id` is returned.
-4. Otherwise, the original query is returned and passed to Lavalink for external search.
-5. The resolved track is played.
-6. The playback implementation may call `Cache.data_parser()` to store the played track.
+1. User runs `/play music_name`.
+2. `Cache.check_query()` searches the database.
+3. Existing match returns its track ID.
+4. No match returns the original query for external search.
+5. Lavalink resolves and plays the track.
+6. Playback may call `Cache.data_parser()`.
 
-## Problem
+### Bug
 
-When a local track has already been indexed by the library scanner, selecting it through `/play` can cause it to be inserted into the database again.
+A local track already indexed by the scanner gets inserted again when played.
 
-For example:
+Example:
 
-The library scanner has already registered:
+Existing database entry:
 
 ```text
 id:    /music/Artist/Album/music_name.mp3
 title: music_name
 ```
 
-The user searches for:
+User searches `music_name`.
 
-```text
-music_name
-```
-
-The cache correctly resolves the query to the existing local file.
-
-However, the playback/cache logic subsequently treats the resolved track as a newly discovered track and inserts it again, potentially using a different identifier such as:
+The cache correctly resolves the local file. Later playback logic treats it as an external discovery and inserts another entry, possibly:
 
 ```text
 id: music_name.mp3
 ```
 
-This creates duplicate database entries representing the same physical audio file.
+This creates duplicate records for one physical file.
 
-## Desired Behaviour
+Downloads can also leave temporary files such as `.part`, `.f140`, etc. These must not be indexed as normal music tracks.
 
-Separate local library management from external playback caching.
+### Required behaviour
 
-### 1. Local library ownership
-
-- The library scanner exclusively owns local file registration.
-- Selecting an already-indexed local track must never create another database entry.
-- Playing a local file must not cause `data_parser()` to register it again.
-- The decision must be based on the actual local library identifier/path, not the track title.
-
-### 2. External tracks
-
-- Tracks discovered through external searches should still be eligible for insertion into the playback cache.
-- Existing cache functionality and weight updates should continue working.
+- Scanner exclusively owns local track registration.
+- Playing an indexed local track must never insert it again.
+- Repeated playback must not create duplicates.
+- External tracks must still enter the playback cache.
+- Preserve existing cache weight updates.
 - Different recordings with identical titles must remain distinguishable.
+- Never solve this with title-only duplicate checks.
 
-### 3. MusicBrainz independence
+### Identification
 
-MusicBrainz must NOT participate in deciding whether a track is a local library track.
+Use actual track identifiers and paths, not titles or MusicBrainz metadata.
 
-It may continue enriching artist and album metadata for external tracks, but it must not determine:
-- Whether a track belongs to the local library.
-- Whether a track should be inserted into the cache.
-- Whether two tracks represent the same physical file.
-
-### 4. Path handling
-
-Use reliable path-based identification.
-
-The bot has a configured local music library path:
+Configured library path:
 
 ```python
 self.bot.local_songs_path
 ```
 
-Consider:
-- Absolute versus relative paths.
+Handle:
+
+- Absolute and relative paths.
 - Path normalization.
-- Symbolic links where appropriate.
-- Ensuring that paths outside the configured library are not accidentally classified as local.
+- Symlinks where appropriate.
+- Paths outside the library.
 - Deleted files that still have database entries.
+- Different audio extensions.
+- Temporary download files (`.part`, `.f140`, and similar).
 
-Do not rely exclusively on `os.path.isfile()`, since an indexed file might have been deleted after scanning.
+Do not rely only on `os.path.isfile()`. A previously indexed file may have been deleted.
 
-## Implementation Requirements
+MusicBrainz must NOT decide whether a track is local, whether it enters the cache, or whether two identifiers represent the same file.
 
-1. Inspect the existing implementation before modifying anything.
-2. Follow the existing architecture and coding conventions.
-3. Inspect `cogs/music/play.py`, `cache.py`, `BotClass.py` and the library scanner.
-4. Identify every location where `data_parser()` is called.
-5. Trace how identifiers flow from `check_query()` through Lavalink resolution and into `data_parser()`.
-6. Implement the fix at the appropriate layer, avoiding unnecessary changes to unrelated playback functionality.
-7. Preserve existing database compatibility and avoid destructive migrations.
-8. Do not introduce a unique constraint on track titles.
-9. Do not use MusicBrainz metadata as a substitute for local file identification. (At least not yet since not reliable)
-10. Avoid introducing duplicate database entries when the same local track is played repeatedly.
+---
 
-## Testing Requirements
+## 2. Playback backend selection
 
-Verify the following scenarios:
+Improve playback architecture so users can choose between:
 
-| Scenario | Expected result |
+- Lavalink playback.
+- Local download/playback using the project's existing FFmpeg, yt-dlp, or other supported implementation.
+
+First inspect what is already implemented. Reuse existing code where possible.
+
+### Configuration
+
+- Add a startup CLI flag: `--lavalink`.
+- Determine its default behaviour from the existing architecture.
+- Allow changing the backend through a new Discord command.
+- Runtime changes must persist until restart.
+- Startup flag must determine the backend again after restart.
+- Do not add persistent database configuration unless genuinely necessary.
+
+Keep backend selection centralized. Avoid scattered conditionals across playback code.
+
+---
+
+## 3. MusicBrainz and metadata
+
+Current problem: MusicBrainz sometimes returns its first guess, and the bot accepts it as correct.
+
+Fix this behaviour.
+
+- Do not blindly accept the first API result.
+- Inspect existing matching/scoring logic.
+- Use confidence-based matching where appropriate.
+- Do not silently assign incorrect artist or album metadata.
+- Allow missing metadata.
+
+MusicBrainz must remain independent of local track identification.
+
+---
+
+## 4. Folder-based pseudo albums
+
+Allow users to create pseudo albums from their local music folder structure under:
+
+```text
+~/music
+```
+
+Folder structure should be usable as artist/album metadata.
+
+Example:
+
+```text
+~/music/
+└── Artist/
+    └── Album/
+        ├── 01 - Track.mp3
+        └── 02 - Track.mp3
+```
+
+Treat folder-derived artist and album names as valid local metadata.
+
+Do not require MusicBrainz to recognize these albums.
+
+Inspect the existing database schema and library scanner before implementing this. Preserve compatibility.
+
+---
+
+## 5. Fix `/play album`
+
+Currently artists and albums are not displayed in `/play album`.
+
+Investigate the complete flow:
+
+- Album and artist database records.
+- Album-to-track relationships.
+- Query matching.
+- Result formatting.
+- Discord response/display.
+
+Fix the actual cause. Do not merely change the output formatting if the underlying database lookup is broken.
+
+---
+
+## 6. Fix Pycord interaction error
+
+Current error:
+
+```text
+TypeError: WebhookMessage.edit() got an unexpected keyword argument 'delete_after'
+```
+
+Location:
+
+```text
+cogs/music/play.py
+line 207
+```
+
+Current code:
+
+```python
+await status.edit(
+    content=f'Downloaded `{os.path.basename(local_path)}` — playing.',
+    delete_after=None
+)
+```
+
+`delete_after` is no longer supported by `WebhookMessage.edit()`.
+
+Inspect all usages of `delete_after` on interaction/webhook message edits.
+
+Replace them with supported behaviour. Preserve the intended message lifecycle.
+
+Do not blindly remove unrelated `delete_after` usages from normal message sends if those are still supported.
+
+---
+
+## 7. Testing
+
+Add safe, non-destructive tests where feasible.
+
+Do not run destructive tests against the user's real music library or database.
+
+### Required tests
+
+| Test | Expected result |
 |---|---|
-| Play an already-indexed local track | No additional database entry |
-| Play the same local track repeatedly | No additional database entries |
-| Play a local track with a different filename extension | Still recognized as local |
-| Play an external YouTube track | Normal cache insertion |
-| Play two external recordings with identical titles | Both remain distinguishable |
-| Play a track outside the configured library | Not classified as a local library track |
-| Play a deleted but previously indexed local track | No accidental re-registration |
-| Play with MusicBrainz unavailable | Local track detection still works |
+| Play indexed local track | No new database entry |
+| Play same local track repeatedly | No duplicates |
+| Local track with different extension | Correctly identified |
+| Play external YouTube track | Normal cache insertion |
+| Two external recordings with same title | Remain distinct |
+| Track outside library | Not classified as local |
+| Deleted indexed local track | Not re-registered |
+| MusicBrainz unavailable | Local detection still works |
+| Temporary `.part` file | Not indexed |
+| Temporary `.f140` file | Not indexed |
+| Folder-derived artist/album | Correct metadata |
+| `/play album` | Albums and artists displayed |
 
-## Deliverables
+### Database tests
 
-- Implement the fix directly in the existing codebase.
-- Explain the root cause.
-- Explain which files were modified and why.
-- Show the relevant before/after code.
-- Confirm that all existing playback, library scanning and cache functionality remains intact.
-- Add or update tests for the scenarios above.
+- Check that `pg_trgm` is installed.
+- Check that the `similarity()` function works.
+- Check that expected database queries execute.
+- Do not assume the extension or schema exists.
+- Use an isolated test database or mocks.
 
-**Important:** Do not simply add another title-based duplicate check. The solution must distinguish local library files from externally discovered tracks using their actual identifiers and the configured library path.
+### Further tests
 
-## TESTS (Only if feasable and not destructive since tokenless testing)
-- Add Test to the codebase that will expose obious issues.
-    - Checking if similarity exists with track_pgtrm.
-    - Checking if database queries work.
-    - Come up with further tests.
-    - Add Pill in README.md to indicate the amount passing tests
-        - For that add github actions if feasable
+Identify obvious edge cases from the existing implementation and add tests where practical.
+
+---
+
+## 8. README and GitHub Actions
+
+If feasible:
+
+- Add a test status badge to `README.md`.
+- Add a GitHub Actions workflow to run the test suite.
+- Badge must reflect actual CI results.
+- Do not add a misleading hardcoded passing count.
+- Keep CI compatible with the project's Python version and dependencies.
+- Include PostgreSQL service setup if required by integration tests.
+
+---
+
+## 9. Implementation rules
+
+Before changing code:
+
+1. Inspect `cogs/music/play.py`.
+2. Inspect `cache.py`.
+3. Inspect `BotClass.py`.
+4. Find and inspect the library scanner.
+5. Find every call to `data_parser()`.
+6. Trace identifiers from `check_query()` through playback resolution and cache insertion.
+7. Inspect the database schema and migrations.
+8. Inspect current download and FFmpeg implementations.
+9. Inspect `/play album` query and display logic.
+10. Find all affected `delete_after` usages.
+
+Then implement the smallest coherent changes.
+
+Additional constraints:
+
+- Preserve existing database compatibility.
+- No destructive migrations.
+- No unique constraint on track titles.
+- Do not break existing playback or scanning.
+- Do not remove existing cache functionality.
+- Do not replace working systems unnecessarily.
+- Avoid unrelated refactoring.
+- Keep code consistent with the project.
+- Add tests without requiring real credentials or external APIs.
+
+---
+
+## 10. Final report
+
+Keep the report short.
+
+Provide:
+
+1. Root cause of each fixed issue.
+2. Files modified.
+3. Important before/after code.
+4. Tests added.
+5. Tests actually executed and their results.
+6. Any remaining problems.
+
+**Priority order:**
+
+1. Local track duplication.
+2. Temporary download files being indexed.
+3. `delete_after` exception.
+4. `/play album`.
+5. MusicBrainz matching.
+6. Folder-based pseudo albums.
+7. Playback backend selection.
+8. Tests and CI.
+
+Do not sacrifice correctness to finish every feature. If a feature cannot be implemented safely, explain why and leave it unchanged.
