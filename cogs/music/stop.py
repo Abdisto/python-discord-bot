@@ -27,7 +27,8 @@ class Stop(commands.Cog):
             player.queue.disable_loop()
         player.queue.clear()
         player.progress.stop()
-        await self.bot.voice_clients[0].stop()
+        if self.bot.voice_clients:
+            await self.bot.voice_clients[0].stop()
         await ctx.respond('Queue was deleted and potential loop disabled.', delete_after=3,)
         await self.bot.change_presence(activity=None)
 

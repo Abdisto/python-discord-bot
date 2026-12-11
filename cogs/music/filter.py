@@ -25,6 +25,8 @@ class Filter(commands.Cog):
     async def general(self, ctx, options: str) -> None:
         self.bot.logger.info(self.bot.format(options, 'Provided mode: '))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
 
         if options.lower() == 'remove_all':
             await player.reset_filters()
@@ -48,8 +50,10 @@ class Filter(commands.Cog):
         ]
     )
     async def channelmix(self, ctx, left_to_left: float, left_to_right: float, right_to_left: float, right_to_right: float) -> None:
-        pomice_filter = pomice.filters.ChannelMix(tag='ChannelMix', left_to_left=float(left_to_left), left_to_right=float(left_to_right), right_to_left=float(right_to_left), right_to_right=float(right_to_right))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+        pomice_filter = pomice.filters.ChannelMix(tag='ChannelMix', left_to_left=float(left_to_left), left_to_right=float(left_to_right), right_to_left=float(right_to_left), right_to_right=float(right_to_right))
         await player.add_filter(pomice_filter, fast_apply=True)
         await ctx.respond('ChannelMix filter applied', delete_after=5)
 
@@ -69,8 +73,10 @@ class Filter(commands.Cog):
     )
     async def distortion(self, ctx, sin_offset: float, sin_scale: float, cos_offset: float, cos_scale: float,
                          tan_offset: float, tan_scale: float, offset: float, scale: float) -> None:
-        pomice_filter = pomice.filters.Distortion(tag='distortion', sin_offset=float(sin_offset), sin_scale=float(sin_scale), cos_offset=float(cos_offset), cos_scale=float(cos_scale), tan_offset=float(tan_offset), tan_scale=float(tan_scale), offset=float(offset), scale=float(scale))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+        pomice_filter = pomice.filters.Distortion(tag='distortion', sin_offset=float(sin_offset), sin_scale=float(sin_scale), cos_offset=float(cos_offset), cos_scale=float(cos_scale), tan_offset=float(tan_offset), tan_scale=float(tan_scale), offset=float(offset), scale=float(scale))
         await player.add_filter(pomice_filter, fast_apply=True)
         await ctx.respond('Distortion filter applied', delete_after=5)
 
@@ -87,8 +93,10 @@ class Filter(commands.Cog):
             band_gains = [float(gain.strip()) for gain in bands.split(',')]
             if len(band_gains) != 15:
                 raise ValueError('Exactly 15 band gains are required.')
-            pomice_filter = pomice.filters.Equalizer(tag='eq', *band_gains)
             player: Player = ctx.voice_client
+            if not player:
+                return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+            pomice_filter = pomice.filters.Equalizer(tag='eq', *band_gains)
             await player.add_filter(pomice_filter, fast_apply=True)
             await ctx.respond('Equalizer filter applied', delete_after=5)
         except ValueError as e:
@@ -105,8 +113,10 @@ class Filter(commands.Cog):
         ]
     )
     async def karaoke(self, ctx, level: float, mono_level: float, filter_band: float, filter_width: float) -> None:
-        pomice_filter = pomice.filters.Karaoke(tag='karaoke', level=float(level), mono_level=float(mono_level), filter_band=float(filter_band), filter_width=float(filter_width))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+        pomice_filter = pomice.filters.Karaoke(tag='karaoke', level=float(level), mono_level=float(mono_level), filter_band=float(filter_band), filter_width=float(filter_width))
         await player.add_filter(pomice_filter, fast_apply=True)
         await ctx.respond('Karaoke filter applied', delete_after=5)
 
@@ -118,8 +128,10 @@ class Filter(commands.Cog):
         ]
     )
     async def lowpass(self, ctx, smoothing: float) -> None:
-        pomice_filter = pomice.filters.LowPass(tag='lowpass', smoothing=float(smoothing))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+        pomice_filter = pomice.filters.LowPass(tag='lowpass', smoothing=float(smoothing))
         await player.add_filter(pomice_filter, fast_apply=True)
         await ctx.respond('LowPass filter applied', delete_after=5)
 
@@ -131,8 +143,10 @@ class Filter(commands.Cog):
         ]
     )
     async def rotation(self, ctx, rotation_hz: float) -> None:
-        pomice_filter = pomice.filters.Rotation(tag='rotation', rotation_hz=float(rotation_hz))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+        pomice_filter = pomice.filters.Rotation(tag='rotation', rotation_hz=float(rotation_hz))
         await player.add_filter(pomice_filter, fast_apply=True)
         await ctx.respond('Rotation filter applied', delete_after=5)
 
@@ -179,6 +193,8 @@ class Filter(commands.Cog):
         rate = float(rate)
 
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
 
         if preset.lower() == 'nightcore':
             # Apply the nightcore preset using the class method
@@ -201,8 +217,10 @@ class Filter(commands.Cog):
         ]
     )    
     async def tremolo(self, ctx, frequency: float, depth: float) -> None:
-        pomice_filter = pomice.filters.Tremolo(tag='tremolo', frequency=float(frequency), depth=float(depth))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+        pomice_filter = pomice.filters.Tremolo(tag='tremolo', frequency=float(frequency), depth=float(depth))
         await player.add_filter(pomice_filter, fast_apply=True)
         await ctx.respond('Tremolo filter applied', delete_after=5)
 
@@ -215,8 +233,10 @@ class Filter(commands.Cog):
         ]
     )
     async def vibrato(self, ctx, frequency: float, depth: float) -> None:
-        pomice_filter = pomice.filters.Vibrato(tag='vibrato', frequency=float(frequency), depth=float(depth))
         player: Player = ctx.voice_client
+        if not player:
+            return await ctx.respond('You must have the bot in a channel.', delete_after=7)
+        pomice_filter = pomice.filters.Vibrato(tag='vibrato', frequency=float(frequency), depth=float(depth))
         await player.add_filter(pomice_filter, fast_apply=True)
         await ctx.respond('Vibrato filter applied', delete_after=5)
 

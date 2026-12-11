@@ -87,6 +87,8 @@ class Player(pomice.Player):
 
     def npEmbed(self):
         track: pomice.Track = self.current
+        if track is None:
+            return discord.Embed(title='Nothing Playing', description='Queue is empty.', colour=0x264971)
         if track and track.identifier and os.path.isfile(f'{track.identifier}') and self.bot.public_ip:
             # track.uri = f'https://abdist.serveo.net/{quote(track.title)}'
             # track.thumbnail = f'https://abdist.serveo.net/{quote(track.title)}.png'
@@ -105,7 +107,8 @@ class Player(pomice.Player):
             # colour = 0x00f6ff,
             colour = 0x264971,
         )
-        embed.set_footer(text=f'Requested by {track.requester.name}', icon_url=track.requester.display_avatar)
+        if track.requester:
+            embed.set_footer(text=f'Requested by {track.requester.name}', icon_url=track.requester.display_avatar)
         return embed
 
     def quEmbed(self, formatted_current_track, formatted_queue, loop_mode):

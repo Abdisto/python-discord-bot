@@ -1,4 +1,5 @@
 import asyncio
+import json
 import mimetypes
 import os
 
@@ -196,6 +197,17 @@ class Play(commands.Cog):
             await ctx.respond('Please use the query handle.')
             return
 
+        # YouTube URLs are downloaded locally via yt-dlp (Lavalink can't reliably
+        # stream them here); play the saved file instead of the raw URL.
+        if self._is_youtube_url(query):
+            status = await ctx.respond('YouTube URL detected — downloading audio…', delete_after=10)
+            local_path = await self._download_youtube(query)
+            if local_path:
+                query = local_path
+                await status.edit(content=f'Downloaded `{os.path.basename(local_path)}` — playing.', delete_after=None)
+            else:
+                await status.edit(content='Download failed — trying to stream the URL directly.', delete_after=7)
+
         checked_query: Any = await self.bot.cache.check_query(query) if self.bot.cache is not None else query
         checked_query = self._normalize_query(checked_query) if checked_query else ''
         if not checked_query:
@@ -272,6 +284,63 @@ class Play(commands.Cog):
         except (asyncio.TimeoutError, Exception):
             return None
         return (resolved or {}).get("album") or None
+
+    @staticmethod
+    def _is_youtube_url(url: str) -> bool:
+        parsed = urlparse(url)
+        if parsed.scheme not in ('http', 'https'):
+            return False
+        host = (parsed.netloc or '').lower()
+        return host in ('youtube.com', 'www.youtube.com', 'm.youtube.com',
+                        'music.youtube.com', 'youtu.be', 'www.youtu.be')
+
+    async def _download_youtube(self, url: str) -> str | None:
+        """Download a YouTube URL via yt-dlp into SONG_PATH; returns the file path.
+
+        Isolated from the Lavalink streaming path so Abistos' setup keeps working:
+        plain search terms still stream, YouTube URLs get downloaded instead.
+        """
+        song_path = self.bot.local_songs_path
+        if not song_path:
+            return None
+        os.makedirs(song_path, exist_ok=True)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                'yt-dlp', '--dump-json', '--no-playlist', '--no-warnings', url,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
+            if proc.returncode != 0:
+                self.bot.logger.info(f'yt-dlp inspect failed for {url}: {stderr.decode(errors="replace")[:200]}')
+                return None
+            info = json.loads(stdout)
+            raw_title = (info.get('title') or 'track').strip()
+            safe_title = ''.join(c if c.isalnum() or c in (' ', '-', '.', '_') else '_' for c in raw_title).strip()[:100]
+            out_template = os.path.join(song_path, f'{safe_title}.%(ext)s')
+            dl = await asyncio.create_subprocess_exec(
+                'yt-dlp', '-x', '--audio-format', 'm4a', '--audio-quality', '0',
+                '--no-playlist', '--no-warnings',
+                '-o', out_template, url,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            _, dl_err = await dl.communicate()
+            if dl.returncode != 0:
+                self.bot.logger.info(f'yt-dlp download failed for {url}: {dl_err.decode(errors="replace")[:200]}')
+                return None
+            # yt-dlp may adjust the final name; find the file it actually wrote.
+            prefix = os.path.join(song_path, safe_title)
+            for name in sorted(os.listdir(song_path), key=lambda n: os.path.getmtime(os.path.join(song_path, n)), reverse=True):
+                full = os.path.join(song_path, name)
+                if os.path.isfile(full) and os.path.abspath(full).startswith(prefix) and os.path.getsize(full) > 0:
+                    self.bot.logger.info(f'yt-dlp saved {full} for {url}')
+                    return full
+            return None
+        except FileNotFoundError:
+            self.bot.logger.info('yt-dlp not found on PATH; YouTube URL streaming skipped.')
+            return None
+        except Exception:
+            self.bot.logger.exception('')
+            return None
 
     async def _play_album(self, ctx, player, query: str, artist_hint: str | None = None) -> None:
         """Play a whole album.
