@@ -538,6 +538,12 @@ class Play(commands.Cog):
         attachment: discord.Attachment,
         song_name: str | None = None,
     ) -> None:
+        self.bot.logger.info(
+            f'ATTACHMENT DEBUG: user={ctx.author.id}, '
+            f'owner={await self.bot.is_owner(ctx.author)}, '
+            f'guild={ctx.guild_id}, '
+            f'attachment={attachment.filename}'
+        )
         await ctx.defer()
         guild_id: int | None = ctx.guild_id
         lock: Any = self.bot.get_player_lock(guild_id)
