@@ -1,5 +1,8 @@
+I'm sadly not able to write code myself, so this fork represents the Ai enshittification of my dearest friend Abdisto's code.
+
+
 # python-discord-bot
-[![MIT](https://img.shields.io/github/license/BlacklightYT/python-discord-bot?color=a3425d)](https://github.com/BlacklightYT/python-discord-bot/blob/main/LICENSE) ![Static Badge](https://img.shields.io/badge/python-3.10-brightgreen?style=flat&logo=python)
+[![MIT](https://img.shields.io/github/license/BlacklightYT/python-discord-bot?color=a3425d)](https://github.com/BlacklightYT/python-discord-bot/blob/main/LICENSE) ![Static Badge](https://img.shields.io/badge/python-3.14-brightgreen?style=flat&logo=python)
 
 A discord bot written in python with pycord for more functionality.
 I am using pomice for the music support and created a bash script 

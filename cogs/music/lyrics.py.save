@@ -1,0 +1,56 @@
+import discord
+from discord.ext import commands
+from discord.commands import Option
+
+from .player import Player
+from pomice import Node, NodePool, exceptions
+
+from rich.json import JSON
+from rich import print
+import json
+
+from urllib.parse import quote
+
+class Lyrics(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+
+    @commands.slash_command(name='lyrics', description='Retruning the current playing songs lyrics')
+    async def lyrics(self, ctx) -> None:
+        # if not (player := ctx.voice_client):
+        #     return await ctx.respond(
+        #         'You must have the bot in a channel in order to use this command',
+        #         delete_after=7,
+        #     )
+
+        node = NodePool.get_node(identifier='MAIN')
+
+        # player: Player = ctx.voice_client
+        # node = player.node
+
+        query = "Tough & Alone"
+        source = "genius"
+        data = await node.send(
+            method="GET",
+            path="lyrics/search",
+            query=f"query={quote(query)}&source={source}",
+        )
+
+        # print(data['text'])
+        # print('\n')
+        self.bot.logger.info(JSON(json.dumps(data)))
+
+        # GET /v4/sessions/{sessionId}/players/{guildId}/track/lyrics?skipTrackSource={skipTrackSource}
+
+        # info = data["info"] if self._version.major >= 4 else data
+        # print(info)
+
+
+def setup(bot):
+    bot.add_cog(Lyrics(bot))
+
+# client_id
+# XeUeQFNbze29-yzmMXR8uHmLdoXojPEhBfBvQiiQNThUO3EKaevDU1LMnsCGDrZd
+
+# client_secret
+# H_qJcHfX8jK5mbTIM8FOrE9KSB8-MVcoZ9ajQB8TR7PTeB1G_SM6VWMiINeXbxFWxU92Yx7ipHX2RcLYvEm0ng
