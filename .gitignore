@@ -5,3 +5,4 @@ logs/
 .envrc
 .venv/
 .devenv/
+*.bak

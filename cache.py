@@ -1,5 +1,4 @@
 import time
-from configparser import ConfigParser
 
 
 class Cache:
