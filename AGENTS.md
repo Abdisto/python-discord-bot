@@ -111,7 +111,7 @@ Do not rely exclusively on `os.path.isfile()`, since an indexed file might have 
 6. Implement the fix at the appropriate layer, avoiding unnecessary changes to unrelated playback functionality.
 7. Preserve existing database compatibility and avoid destructive migrations.
 8. Do not introduce a unique constraint on track titles.
-9. Do not use MusicBrainz metadata as a substitute for local file identification.
+9. Do not use MusicBrainz metadata as a substitute for local file identification. (At least not yet since not reliable)
 10. Avoid introducing duplicate database entries when the same local track is played repeatedly.
 
 ## Testing Requirements
