@@ -12,18 +12,18 @@ sys.path.append(sys.path[0]+'/cogs')
 import asyncio
 import logging
 import signal
-import traceback
 import subprocess
 import termios
 import threading
 import time as t
+import traceback
 
 import discord
 
 # from discord.errors import HTTPException, InteractionResponded, NotFound
 from discord.ext import commands, tasks
 from pomice import Node, NodePool, exceptions
-from rich import print, inspect
+from rich import inspect, print
 
 # from helper.setupWizard import get_config
 from BotClass import BotClass
@@ -166,19 +166,19 @@ async def before_any_command(ctx: discord.ApplicationContext):
    if await bot.is_owner(ctx.author):
        return
 
-   if(str(ctx.command.module) in disabled_cogs):
+   if(disabled_cogs and str(ctx.command.module) in disabled_cogs):
        await ctx.respond(f'The module **{ctx.command.module}** is under maintenance.', delete_after=7,)
        raise commands.CheckFailure(f'{ctx.command.module} is under maintenance.')
        return
 
-   if(str(ctx.command.name) in disabled_cogs):
+   if(disabled_cogs and str(ctx.command.name) in disabled_cogs):
        await ctx.respond(f'The **{ctx.command.name}** command is under maintenance.', delete_after=7,)
        raise commands.CheckFailure(f'{ctx.command.name} is under maintenance.')
        return
 
-   async def traverse_command(cur):
-       if(cur != None):
-           if str(cur) in disabled_cogs:
+   async def traverse_command(cur) -> None:
+       if(cur):
+           if disabled_cogs and str(cur) in disabled_cogs:
                if cur.parent:
                    await ctx.respond(f'The **{cur}** module is under maintenance.', delete_after=7,)
                    raise commands.CheckFailure(f'{cur} is under maintenance.')
