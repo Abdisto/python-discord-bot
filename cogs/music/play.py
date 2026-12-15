@@ -440,15 +440,18 @@ class Play(commands.Cog):
         if mb_tracks:
             await _safe_edit(status, content=f'Playing **{album}** — {artist}{f" ({year})" if year else ""} • {len(mb_tracks)} tracks')
             added = 0
+            failed_tracks: list[str] = []
             for position, title in enumerate(mb_tracks, start=1):
                 search = f'ytsearch:{artist} {title}' if artist and artist.lower() != 'unknown artist' else f'ytsearch:{title}'
                 try:
                     results: Any = await player.get_tracks(query=search)
                 except Exception:
                     self.bot.logger.exception(f'Album {album} track {position} load failed')
+                    failed_tracks.append(title)
                     continue
                 if not results:
                     self.bot.logger.warning(f'Album {album} track {position} ({title!r}) had no result, skipping')
+                    failed_tracks.append(title)
                     continue
 
                 track: Any = results[0]
@@ -467,6 +470,26 @@ class Play(commands.Cog):
                     async with lock:
                         await player.do_next(bot=self.bot)
                 await _safe_edit(status, content=f'Playing **{album}** — {artist} • queued {added}/{len(mb_tracks)}')
+
+            # Fallback: if no individual tracks resolved, try a single album search
+            if added == 0 and failed_tracks:
+                self.bot.logger.warning(f'Album {album}: all {len(failed_tracks)} individual track searches failed, falling back to album search')
+                await _safe_edit(status, content=f'Individual track searches failed for **{album}**, trying album search…')
+                try:
+                    results: Any = await player.get_tracks(query=f'ytsearch:{artist} {album} full album')
+                except Exception:
+                    self.bot.logger.exception(f'Album {album} fallback search failed')
+                    results = None
+                if results:
+                    track: Any = results[0]
+                    track.requester = ctx.author
+                    track.title = f'{artist} — {album} (full album)'
+                    async with lock:
+                        player.queue.put(item=track)
+                    added = 1
+                else:
+                    await _safe_edit(status, content=f'Could not find **{album}** by {artist} on YouTube. Try `/play query {artist} - {album}`.')
+                    return
 
             async with lock:
                 await player.queue_update(qu_ctx=None)
