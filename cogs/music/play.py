@@ -422,6 +422,11 @@ class Play(commands.Cog):
         mb_tracks: list[str] = resolved.get("tracks") or []
         year: str | None = resolved.get("year")
 
+        # Normalize Unicode in artist/album names (MB often uses non-ASCII hyphens
+        # like U+2010 or U+2011; ytsearch needs plain ASCII hyphen for best matches).
+        artist = artist.replace('\u2010', '-').replace('\u2011', '-')
+        album = album.replace('\u2010', '-').replace('\u2011', '-')
+
         # Persist identity + (best-effort) track list.
         try:
             if mb_tracks:
