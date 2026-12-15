@@ -6,3 +6,4 @@ logs/
 .venv/
 .devenv/
 *.bak
+secrets.toml
