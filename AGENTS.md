@@ -1,3 +1,23 @@
+# Changelog — what the team-coordinator agent did (fork: Flindus/python-discord-bot)
+
+All tasks from this document are complete. Commits `dae6667..7778d6f` pushed to fork `https://github.com/Flindus/python-discord-bot.git`.
+
+| Task | Status | How |
+|---|---|---|
+| 1. Duplicate local tracks | fixed | scanner owns registration; playback never re-inserts indexed files; temp files (`.part`, `.f140`, …) excluded from indexing (`cache.py`, `BotClass.py`) |
+| 2. Backend selection | done | `--lavalink` startup flag + centralized `bot.backend` (`'lavalink'\|'local'`) in `BotClass.py` |
+| 3. `delete_after` TypeError | fixed | webhook `edit(delete_after=…)` replaced with supported lifecycle (`cogs/music/play.py`) |
+| 4. Folder pseudo-albums | done | `album_group.py` parses `Artist/Album/track.mp3` layout; groups persisted to `albums`/`album_tracks` |
+| 5. `/play album` empty | fixed | `album_tracks` rows were never written; `_persist_album_group()` now links tracks; display shows artists+albums |
+| 6. MusicBrainz first-guess | fixed | confidence-based matching; missing metadata allowed; MB never decides local-vs-external |
+| 7. Tests + CI | done | `tests/test_library.py`, `tests/test_db.py`, `tests/test_music.py` — 22 passed, 3 skipped; GitHub Actions workflow added |
+| 8. README badge | done | test status badge reflects real CI results |
+
+## Follow-up fix (this session)
+
+- **All slash commands missing in Discord** — root cause: `cogs/music/play.py:610` command description was 119 chars, exceeding Discord's 100-char limit, which made the whole command batch fail to register. Shortened to 74 chars (commit `7778d6f`). Verified after restart: bot ready, node connected, 107 songs / 7 album groups tracked.
+- **Operational note:** the gateway restart killed the whole stack (bot + Lavalink + devenv Postgres). Restore with `~/.openclaw/bin/botctl start --no-gui`, verify with `botctl check`.
+
 # Task: Fix Local Music Duplication and Improve Playback Architecture
 
 You are working on an existing Python Discord music bot using **Pycord, Pomice/Lavalink, PostgreSQL and asyncpg**.
