@@ -15,7 +15,7 @@ from rich.logging import RichHandler
 from rich.panel import Panel
 from watchfiles import awatch, Change
 
-from album_group import group_by_artist, parse_library
+from album_group import group_by_artist, group_by_artist_album, parse_library
 from cache import Cache
 from cogs.music.player import Player
 from musicbrainz import MusicBrainz
@@ -51,6 +51,7 @@ class BotClass(discord.Bot):
         self.mb = None
 
         self.node = None
+        self.backend: str = 'lavalink'  # 'lavalink' | 'local' — centralized playback backend (Task 7)
         self.public_ip: str | None = None
         self.local_songs_path: str | None = None
 
@@ -156,14 +157,18 @@ class BotClass(discord.Bot):
         if self.local_songs_path:
             os.makedirs(self.local_songs_path, exist_ok=True)
 
-    def _library_files(self) -> list[Path]:
-        """All audio files in the (flat) library, newest first."""
+    def _library_files(self, recursive: bool = False) -> list[Path]:
+        """All audio files in the library, newest first.
+
+        With ``recursive=True`` files from subfolders are included too, so the
+        scanner can use folder structure as artist/album metadata (Task 4).
+        """
         path = Path(self.local_songs_path) if self.local_songs_path else None
         if not path or not path.is_dir():
             return []
         files = [
-            entry for entry in path.iterdir()
-            if entry.is_file() and not entry.name.startswith('.') and Cache.is_audio_filename(entry.name)
+            entry for entry in (path.rglob('*') if recursive else path.iterdir())
+            if entry.is_file() and not any(p.startswith('.') for p in entry.relative_to(path).parts) and Cache.is_audio_filename(entry.name) and not Cache.is_temp_file(entry.name)
         ]
         files.sort(key=lambda entry: entry.stat().st_mtime, reverse=True)
         return files
@@ -207,30 +212,32 @@ class BotClass(discord.Bot):
         return len(files)
 
     async def sync_album_groups(self) -> dict[str, list[str]]:
-        """Group the local library by artist and persist the groupings as albums.
+        """Group the local library into albums and persist the groupings.
 
-        Each artist group becomes an album row (``albums``) whose tracks are the
-        library files of that artist (``album_tracks``), so ``/play album``
-        autocomplete can recommend them. Returns {artist: [titles]}.
+        Folder structure wins (``<root>/<Artist>/<Album>/track.mp3`` gives
+        artist=Artist, album=Album — Task 4 pseudo albums). Files without a
+        usable folder layout fall back to filename/tag artist clustering.
+        Returns {(artist, album|None): [titles]}.
         """
         if self.db is None:
             return {}
 
-        files = self._library_files()
+        root = Path(self.local_songs_path) if self.local_songs_path else None
+        files = self._library_files(recursive=True)
         if not files:
             return {}
 
-        entries = parse_library(files)
-        groups = group_by_artist(entries)
+        entries = parse_library(files, root=root)
+        groups = group_by_artist_album(entries)
         result: dict[str, list[str]] = {}
 
-        for artist, members in groups.items():
+        for (artist, album), members in groups.items():
             if len(members) < 2:
                 continue  # a single file is not an "album group"
             titles = [m.title or m.stem for m in members]
-            result[artist] = titles
+            result[f'{artist} - {album}' if album else artist] = titles
             try:
-                await self._persist_album_group(artist, titles)
+                await self._persist_album_group(artist, titles, album=album)
             except Exception:
                 self.logger.exception(f'Failed to persist album group {artist}')
 
@@ -239,10 +246,16 @@ class BotClass(discord.Bot):
         )
         return result
 
-    async def _persist_album_group(self, artist: str, titles: list[str]) -> None:
-        """Write one artist's library tracks into albums/album_tracks (idempotent)."""
+    async def _persist_album_group(self, artist: str, titles: list[str], album: str | None = None) -> None:
+        """Write one artist's library tracks into albums/album_tracks (idempotent).
+
+        ``album`` is the folder-derived album name when the library uses an
+        ``Artist/Album/track.mp3`` layout; otherwise a generic local-library
+        album name is used.
+        """
         if self.db is None or not titles:
             return
+        album_name = album if album else f'{artist} — Local Library'
         async with self.db.acquire() as conn:
             await conn.execute(
                 "INSERT INTO artists (name) VALUES ($1) ON CONFLICT (name) DO NOTHING",
@@ -250,8 +263,19 @@ class BotClass(discord.Bot):
             )
             await conn.execute(
                 "INSERT INTO albums (name, artist_id) VALUES ($1, $2) ON CONFLICT (name, artist_id) DO NOTHING",
-                f'{artist} — Local Library',
+                album_name,
                 artist,
+            )
+            # Link each track so /play album can list them (was missing: album row
+            # existed but album_tracks was empty → nothing to display).
+            rows = [(t, album_name, artist, pos) for pos, t in enumerate(titles, start=1)]
+            await conn.executemany(
+                """
+                INSERT INTO album_tracks (track_id, album_name, album_artist_id, position)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (track_id, album_name, album_artist_id, position) DO NOTHING
+                """,
+                rows,
             )
 
     async def _watch_library(self) -> None:
@@ -269,7 +293,7 @@ class BotClass(discord.Bot):
                     if change not in (Change.added, Change.modified):
                         continue
                     file_path = Path(folder) / filename
-                    if not file_path.is_file() or file_path.name.startswith('.') or not Cache.is_audio_filename(file_path.name):
+                    if not file_path.is_file() or file_path.name.startswith('.') or not Cache.is_audio_filename(file_path.name) or Cache.is_temp_file(file_path.name):
                         continue
                     try:
                         await self._upsert_library_file(file_path)

@@ -38,6 +38,21 @@ def _audio_files_in(path: str) -> list[str]:
     return files
 
 
+async def _safe_edit(message: Any, *, delete_after: float | None = None, **kwargs) -> None:
+    """Edit a status message, tolerating the two known failure modes:
+
+    1. ``WebhookMessage.edit()`` does not accept ``delete_after`` → call without it.
+    2. The message may already be gone (deleted or expired) → swallow NotFound.
+    """
+    try:
+        if delete_after is not None and isinstance(message, WebhookMessage):
+            await message.edit(**kwargs)
+        else:
+            await message.edit(delete_after=delete_after, **kwargs) if delete_after is not None else await message.edit(**kwargs)
+    except discord.NotFound:
+        pass
+
+
 class Play(commands.Cog):
     def __init__(self, bot) -> None:
         self.bot = bot
@@ -199,20 +214,26 @@ class Play(commands.Cog):
 
         # YouTube URLs are downloaded locally via yt-dlp (Lavalink can't reliably
         # stream them here); play the saved file instead of the raw URL.
+        is_local_file = False
         if self._is_youtube_url(query):
             status = await ctx.respond('YouTube URL detected — downloading audio…', delete_after=10)
             local_path = await self._download_youtube(query)
             if local_path:
                 query = local_path
-                await status.edit(content=f'Downloaded `{os.path.basename(local_path)}` — playing.')
+                is_local_file = True
+                await _safe_edit(status, content=f'Downloaded `{os.path.basename(local_path)}` — playing.')
             else:
-                await status.edit(content='Download failed — trying to stream the URL directly.')
+                await _safe_edit(status, content='Download failed — trying to stream the URL directly.')
 
         checked_query: Any = await self.bot.cache.check_query(query) if self.bot.cache is not None else query
         checked_query = self._normalize_query(checked_query) if checked_query else ''
         if not checked_query:
             await ctx.respond('Please supply a search term, URL or file.', delete_after=7)
             return
+
+        # If check_query resolved the query to a library file path, mark as local.
+        if not is_local_file and self._is_library_path(checked_query):
+            is_local_file = True
 
         results: list[Track] | Playlist | None = await player.get_tracks(query=checked_query)
 
@@ -244,7 +265,7 @@ class Play(commands.Cog):
                         await player.do_next(bot=self.bot)
                     # progress: str = f'{i+1}/{tracks_delta}'
                     already_added += f' ▸ Added `{track}` to the queue.\n'
-                    await msg.edit(content=f'Added `{i+1}/{tracks_delta}` tracks to the queue. {already_added}')
+                    await _safe_edit(msg, content=f'Added `{i+1}/{tracks_delta}` tracks to the queue. {already_added}')
                     i += 1
                 await player.queue_update(qu_ctx = None)
             else:
@@ -255,9 +276,10 @@ class Play(commands.Cog):
                 await player.queue_update(qu_ctx = None)
                 try:
                     # Learn the artist/album of this track when MusicBrainz can resolve it.
+                    # Local library files are owned by the scanner — never re-register them.
                     artist = getattr(track, "author", None)
                     mb_album = await self._mb_album_for(track)
-                    if artist:
+                    if artist and not is_local_file:
                         await self.bot.cache.data_parser(track.title, track.uri or track.identifier, artist=artist, album=mb_album)
                 except Exception:
                     self.bot.logger.exception('')
@@ -293,6 +315,22 @@ class Play(commands.Cog):
         host = (parsed.netloc or '').lower()
         return host in ('youtube.com', 'www.youtube.com', 'm.youtube.com',
                         'music.youtube.com', 'youtu.be', 'www.youtu.be')
+
+    def _is_library_path(self, value: str) -> bool:
+        """True when a string is an absolute path inside the configured library (SONG_PATH).
+
+        Used to detect that a resolved track corresponds to a local library file
+        (so playback must NOT re-register it in the cache — the scanner owns that).
+        """
+        lib = self.bot.local_songs_path
+        if not lib or not value:
+            return False
+        try:
+            resolved = os.path.realpath(os.path.abspath(value))
+            lib_resolved = os.path.realpath(os.path.abspath(lib))
+            return resolved.startswith(lib_resolved + os.sep)
+        except Exception:
+            return False
 
     async def _download_youtube(self, url: str) -> str | None:
         """Download a YouTube URL via yt-dlp into SONG_PATH; returns the file path.
@@ -372,17 +410,22 @@ class Play(commands.Cog):
                 timeout=40,
             )
         except asyncio.TimeoutError:
-            await status.edit(content='MusicBrainz timed out. Try again, or play the track directly.')
+            await _safe_edit(status, content='MusicBrainz timed out. Try again, or play the track directly.')
             return
 
         if not resolved:
-            await status.edit(content=f'Could not resolve `{query}` to an album. Try `artist - album`.')
+            await _safe_edit(status, content=f'Could not resolve `{query}` to an album. Try `artist - album`.')
             return
 
         artist: str = (resolved.get("artist") or "").strip() or "Unknown artist"
         album: str = (resolved.get("album") or query).strip()
         mb_tracks: list[str] = resolved.get("tracks") or []
         year: str | None = resolved.get("year")
+
+        # Normalize Unicode in artist/album names (MB often uses non-ASCII hyphens
+        # like U+2010 or U+2011; ytsearch needs plain ASCII hyphen for best matches).
+        artist = artist.replace('\u2010', '-').replace('\u2011', '-')
+        album = album.replace('\u2010', '-').replace('\u2011', '-')
 
         # Persist identity + (best-effort) track list.
         try:
@@ -395,17 +438,20 @@ class Play(commands.Cog):
 
         # ---- Queue the resolved track list one by one ----
         if mb_tracks:
-            await status.edit(content=f'Playing **{album}** — {artist}{f" ({year})" if year else ""} • {len(mb_tracks)} tracks')
+            await _safe_edit(status, content=f'Playing **{album}** — {artist}{f" ({year})" if year else ""} • {len(mb_tracks)} tracks')
             added = 0
+            failed_tracks: list[str] = []
             for position, title in enumerate(mb_tracks, start=1):
                 search = f'ytsearch:{artist} {title}' if artist and artist.lower() != 'unknown artist' else f'ytsearch:{title}'
                 try:
                     results: Any = await player.get_tracks(query=search)
                 except Exception:
                     self.bot.logger.exception(f'Album {album} track {position} load failed')
+                    failed_tracks.append(title)
                     continue
                 if not results:
                     self.bot.logger.warning(f'Album {album} track {position} ({title!r}) had no result, skipping')
+                    failed_tracks.append(title)
                     continue
 
                 track: Any = results[0]
@@ -423,7 +469,27 @@ class Play(commands.Cog):
                 if not player.is_playing and added == 1:
                     async with lock:
                         await player.do_next(bot=self.bot)
-                await status.edit(content=f'Playing **{album}** — {artist} • queued {added}/{len(mb_tracks)}')
+                await _safe_edit(status, content=f'Playing **{album}** — {artist} • queued {added}/{len(mb_tracks)}')
+
+            # Fallback: if no individual tracks resolved, try a single album search
+            if added == 0 and failed_tracks:
+                self.bot.logger.warning(f'Album {album}: all {len(failed_tracks)} individual track searches failed, falling back to album search')
+                await _safe_edit(status, content=f'Individual track searches failed for **{album}**, trying album search…')
+                try:
+                    results: Any = await player.get_tracks(query=f'ytsearch:{artist} {album} full album')
+                except Exception:
+                    self.bot.logger.exception(f'Album {album} fallback search failed')
+                    results = None
+                if results:
+                    track: Any = results[0]
+                    track.requester = ctx.author
+                    track.title = f'{artist} — {album} (full album)'
+                    async with lock:
+                        player.queue.put(item=track)
+                    added = 1
+                else:
+                    await _safe_edit(status, content=f'Could not find **{album}** by {artist} on YouTube. Try `/play query {artist} - {album}`.')
+                    return
 
             async with lock:
                 await player.queue_update(qu_ctx=None)
@@ -443,9 +509,7 @@ class Play(commands.Cog):
                 results = None
 
             if not results:
-                await status.edit(
-                    content=f'Resolved **{album}** — {artist}, but no tracks were found on YouTube.',
-                )
+                await _safe_edit(status, content=f'Resolved **{album}** — {artist}, but no tracks were found on YouTube.')
                 return
 
             # Take the first result as the best match for "the album".
@@ -464,6 +528,50 @@ class Play(commands.Cog):
                     await player.do_next(bot=self.bot)
                 await player.queue_update(qu_ctx=None)
                 await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
+
+    async def _play_local_album(self, ctx, player, album_name: str, track_titles: list[str]) -> None:
+        """Queue a locally-known album (from the library scanner / folder structure).
+
+        The titles are file paths or stems the scanner already indexed; each is
+        resolved through the normal query pipeline so local files play as files
+        and unknown titles fall back to a search.
+        """
+        guild_id: int | None = ctx.guild_id
+        lock: Any = self.bot.get_player_lock(guild_id)
+
+        status: Interaction | WebhookMessage = await ctx.respond(
+            f'Playing **{album_name}** — {len(track_titles)} tracks', delete_after=None
+        )
+        added = 0
+        for title in track_titles:
+            checked: Any = await self.bot.cache.check_query(title) if self.bot.cache else title
+            checked = self._normalize_query(checked) if checked else ''
+            if not checked:
+                continue
+            try:
+                results: Any = await player.get_tracks(query=checked)
+            except Exception:
+                self.bot.logger.exception(f'Local album {album_name} track {title!r} load failed')
+                continue
+            if not results:
+                continue
+            track: Any = results[0]
+            track.requester = ctx.author
+            async with lock:
+                player.queue.put(item=track)
+            added += 1
+            await _safe_edit(status, content=f'Playing **{album_name}** — queued {added}/{len(track_titles)}')
+            if not player.is_playing:
+                async with lock:
+                    await player.do_next(bot=self.bot)
+
+        async with lock:
+            await player.queue_update(qu_ctx=None)
+            if not player.is_playing and added:
+                await player.do_next(bot=self.bot)
+            await player.embed_send(ctx=ctx, embed_list=player.np_embed_msg, embed=player.npEmbed())
+        if not added:
+            await _safe_edit(status, content=f'Album **{album_name}** had no playable tracks.')
 
     @play.command(
         name='album',
@@ -495,6 +603,13 @@ class Play(commands.Cog):
                 artist_hint = parts[0]
                 album_query = parts[1]
 
+        # Local library albums (from folder structure / scanner) resolve directly
+        # from the DB — no MusicBrainz round-trip needed.
+        local_tracks = await self.bot.cache.album_tracks(album_query) if self.bot.cache else []
+        if local_tracks:
+            await self._play_local_album(ctx, player, album_query, local_tracks)
+            return
+
         await self._play_album(ctx, player, album_query, artist_hint=artist_hint)
 
     @commands.slash_command(name='songs', description='List the songs in the bot\'s local library.')
@@ -517,6 +632,33 @@ class Play(commands.Cog):
         if len(songs) > 25:
             embed.set_footer(text=f'Showing {25} of {len(songs)} — search with `/play query <name>`.')
         await ctx.respond(embed=embed, delete_after=None)
+
+    @commands.slash_command(
+        name='backend',
+        description='Show or switch the playback backend (lavalink / local). Resets on restart.',
+    )
+    @discord.option(
+        name='mode',
+        description='Set the playback backend (leave empty to view the current one)',
+        type=str,
+        required=False,
+        choices=['lavalink', 'local'],
+    )
+    async def backend(self, ctx: ApplicationContext, mode: str | None = None) -> None:
+        await ctx.defer()
+        if mode is None:
+            await ctx.respond(
+                f"Playback backend: **{self.bot.backend}**. "
+                "Switch with `/backend mode:lavalink` or `/backend mode:local`.",
+                delete_after=15,
+            )
+            return
+        if mode == self.bot.backend:
+            await ctx.respond(f'Backend is already **{mode}**.', delete_after=7)
+            return
+        self.bot.backend = mode
+        self.bot.logger.info(self.bot.format(f'Playback backend switched to {mode} (runtime).', mode=2))
+        await ctx.respond(f'Playback backend set to **{mode}** until restart.', delete_after=7)
 
     @play.command(
         name='attachment',

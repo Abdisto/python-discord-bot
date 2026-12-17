@@ -4,6 +4,8 @@ import time
 class Cache:
     # Shared with the library scanner (BotClass) and the /play commands.
     AUDIO_EXTS = ('.mp3', '.m4a', '.flac', '.ogg', '.opus', '.wav', '.aac', '.aiff', '.wma', '.webm', '.mka', '.oga')
+    # Suffixes yt-dlp and similar downloaders leave on in-progress files.
+    TEMP_SUFFIXES = ('.part', '.ytdl', '.temp', '.tmp', '.f140', '.f139', '.f141', '.f248', '.f249', '.f250', '.f251', '.webm.part', '.mp3.part', '.m4a.part', '.flac.part')
 
     @staticmethod
     def is_audio_filename(name: str) -> bool:
@@ -14,6 +16,12 @@ class Cache:
         they cannot leak into autocomplete as ghost tracks.
         """
         return name.lower().endswith(Cache.AUDIO_EXTS)
+
+    @staticmethod
+    def is_temp_file(name: str) -> bool:
+        """True for in-progress download files that must never be indexed."""
+        lowered = name.lower()
+        return lowered.endswith(Cache.TEMP_SUFFIXES)
 
     # The two tables this layer owns. Kept here so a single source of truth
     # documents the whole schema for the music bot.
@@ -96,6 +104,43 @@ class Cache:
             return [f"{row['artist_id']} - {row['name']}" if row["artist_id"] else row["name"] for row in rows]
         except Exception:
             self.logger.exception("Failed to match album query %r", query)
+            return []
+
+    async def album_tracks(self, query: str) -> list[str]:
+        """Resolve a free-text album query to its track titles, in position order.
+
+        Matches against cached album names (pg_trgm). When the album has
+        album_tracks rows, returns the ordered titles so ``/play album`` can
+        queue them individually instead of falling back to one search.
+        """
+        if not query or not query.strip():
+            return []
+        try:
+            async with self.db.acquire() as conn:
+                album = await conn.fetchrow(
+                    """
+                    SELECT name, artist_id, similarity(name, $1) AS sim
+                    FROM albums
+                    WHERE similarity(name, $1) > 0.3
+                    ORDER BY sim DESC
+                    LIMIT 1
+                    """,
+                    query.strip(),
+                )
+                if not album:
+                    return []
+                rows = await conn.fetch(
+                    """
+                    SELECT track_id FROM album_tracks
+                    WHERE album_name = $1 AND album_artist_id = $2
+                    ORDER BY position
+                    """,
+                    album['name'],
+                    album['artist_id'],
+                )
+            return [row['track_id'] for row in rows]
+        except Exception:
+            self.logger.exception("Failed to fetch album tracks for %r", query)
             return []
 
     async def check_query(self, query: str) -> str | None:
