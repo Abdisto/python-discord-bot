@@ -346,3 +346,106 @@ Provide:
 8. Tests and CI.
 
 Do not sacrifice correctness to finish every feature. If a feature cannot be implemented safely, explain why and leave it unchanged.
+
+---
+
+# Additional Tasks — Music Bot Improvements
+
+These tasks extend the existing implementation. Do not redo already completed work unless necessary.
+
+## 11. Improve `/play album` autocomplete
+
+Album autocomplete now works, but there is an issue when the user provides no input: no albums are returned.
+
+### Required behaviour
+
+- When the user starts `/play album` without entering a search query, return the first 20 albums.
+- Discord autocomplete has a maximum of 25 suggestions; keep the result limit at 20.
+- When a query is provided, retain the existing album matching behaviour.
+- Optionally introduce ranking so the most relevant or frequently played albums appear first.
+- Do not return an empty result simply because the search query is empty.
+
+Prefer a sensible database ordering, such as popularity or album name, if ranking is not already implemented.
+
+## 12. Remove MusicBrainz-imported albums
+
+Add a way to remove albums from the database that were introduced by MusicBrainz.
+
+### Requirements
+
+- Provide a command or another suitable interface to remove MusicBrainz-imported albums.
+- Only target albums originating from MusicBrainz.
+- Preserve locally discovered folder-based pseudo albums.
+- Preserve their associated local tracks and playback cache entries.
+- Handle album-to-track relationships correctly.
+- Avoid deleting tracks that belong to other albums or are otherwise still referenced.
+- Inspect the existing schema and metadata provenance before implementing this.
+
+Do not rely on album names alone to identify MusicBrainz entries.
+
+Prefer a targeted deletion command with appropriate confirmation rather than an unrestricted database cleanup.
+
+## 13. Prevent initial library scanning from blocking the bot
+
+Currently, the first scan of `/Music` blocks everything else in the bot.
+
+### Required behaviour
+
+Investigate the initial library scanning process and make it nonblocking where possible.
+
+Preferred solution:
+
+- Run filesystem scanning outside the asyncio event loop.
+- Avoid blocking Discord gateway events and slash-command handling.
+- Keep database operations asynchronous.
+- Avoid loading the entire music library into memory unnecessarily.
+- Ensure scanning does not create duplicate database entries.
+- Handle errors without leaving the scanner in an inconsistent state.
+
+If making the scanner fully nonblocking is impractical, implement a busy-state mechanism instead.
+
+### Busy-state fallback
+
+- Track whether the initial scan is running.
+- Allow the bot to respond to commands while scanning.
+- Commands that depend on the local library should respond with a short message indicating that the library is still being scanned.
+- Do not silently ignore interactions or let them time out.
+- Commands unrelated to local music should continue working normally.
+
+### Important
+
+Do not simply move the existing scanner into `asyncio.create_task()` if it still performs synchronous filesystem or database operations on the event loop.
+
+Inspect the scanner's actual implementation and identify blocking operations before choosing the solution.
+
+---
+
+## Updated priority order
+
+1. Local track duplication.
+2. Temporary download files being indexed.
+3. `delete_after` exception.
+4. `/play album` autocomplete, including empty-query results.
+5. MusicBrainz album cleanup.
+6. Nonblocking initial library scan.
+7. MusicBrainz matching.
+8. Folder-based pseudo albums.
+9. Playback backend selection.
+10. Tests and CI.
+
+## Additional testing requirements
+
+| Test | Expected result |
+|---|---|
+| `/play album` with empty input | Returns up to 20 albums |
+| `/play album` with a query | Returns relevant matching albums |
+| More than 20 albums available | Autocomplete remains within the limit |
+| Remove MusicBrainz albums | Only MusicBrainz-originated albums are removed |
+| Remove MusicBrainz albums | Local pseudo albums remain intact |
+| Remove shared album relationships | Other album relationships remain intact |
+| Initial library scan | Discord event loop remains responsive |
+| Local playback during scan | Responds appropriately without timing out |
+| Unrelated command during scan | Works normally |
+| Scanner encounters an error | Bot remains operational |
+
+Do not claim nonblocking behaviour unless it has been verified under an actual scan.
